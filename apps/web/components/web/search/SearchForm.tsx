@@ -23,16 +23,14 @@ export default function SearchForm({ query, onQueryChange }: SearchFormProps) {
             <div className="mx-auto w-full max-w-3xl">
                 <div className="mb-4 flex items-center justify-between">
                     <Link href="/" className="shrink-0" aria-label="GotujTo - strona główna">
-                        <span className="inline-flex rounded-md bg-white px-2 py-1">
-                            <Image
-                                src="/images/brand/gotujto-logo-light.png"
-                                alt="GotujTo"
-                                width={160}
-                                height={48}
-                                priority
-                                className="h-5 w-auto"
-                            />
-                        </span>
+                        <Image
+                            src="/images/brand/gotujto-logo-dark.png"
+                            alt="GotujTo"
+                            width={160}
+                            height={48}
+                            priority
+                            className="h-8 w-auto"
+                        />
                     </Link>
                     <span className="text-sm text-white/50">Wyszukiwarka przepisów</span>
                 </div>

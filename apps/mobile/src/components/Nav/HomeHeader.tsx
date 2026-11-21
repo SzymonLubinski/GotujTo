@@ -24,14 +24,12 @@ export default function HomeHeader({selectedStores, onSelectedStoresChange}: Hom
             <View className="absolute left-0 right-0 z-50 flex-row items-center justify-between px-5"
                   style={{paddingTop: insets.top + 12}}
             >
-                <View className="rounded-md bg-white px-2 py-1">
-                    <Image
-                        source={require("../../../assets/images/brand/gotujto-logo-light.png")}
-                        accessibilityLabel="GotujTo"
-                        resizeMode="contain"
-                        style={{width: 112, height: 28}}
-                    />
-                </View>
+                <Image
+                    source={require("../../../assets/images/brand/gotujto-logo-dark.png")}
+                    accessibilityLabel="GotujTo"
+                    resizeMode="contain"
+                    style={{width: 126, height: 38}}
+                />
 
                 <View className="flex-row items-center gap-2">
                     <Pressable

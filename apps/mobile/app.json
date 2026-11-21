@@ -13,7 +13,7 @@
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#000000",
+        "backgroundColor": "#FFFFFF",
         "foregroundImage": "./assets/images/brand/gotujto-android-foreground.png",
         "monochromeImage": "./assets/images/brand/gotujto-android-foreground.png"
       },
