@@ -272,10 +272,19 @@ export const sendPromotionNewsletter = internalAction({
             return {sent: 0, failed: 0};
         }
 
-        const highlights = await ctx.runQuery(api.recipes.getRecipesByDeals, {
+        // Ten sam ranking co na feedzie. Pobieramy więcej kandydatów, aby po
+        // usunięciu ewentualnych duplikatów zawsze wybrać do trzech przepisów.
+        const dealCandidates = await ctx.runQuery(api.recipes.getRecipesByDeals, {
             stores: [...stores],
-            limit: 3,
+            limit: 30,
         });
+        const seenRecipeIds = new Set<string>();
+        const highlights = dealCandidates.filter(item => {
+            const recipeId = String(item.recipe._id);
+            if (seenRecipeIds.has(recipeId)) return false;
+            seenRecipeIds.add(recipeId);
+            return true;
+        }).slice(0, 3);
         const recipients = args.recipients ?? await ctx.runQuery(internal.notifications.getNewsletterRecipients, {});
 
         if (!highlights.length || !recipients.length) return {sent: 0, failed: 0};
@@ -309,7 +318,7 @@ export const sendPromotionNewsletter = internalAction({
                     sender: {name: "GotujTo", email: from},
                     to: [{email: recipient.email, ...(recipient.name ? {name: recipient.name} : {})}],
                     subject: "Pomysły z aktualnych promocji | GotujTo",
-                    htmlContent: `<main style="font-family:Arial,sans-serif;max-width:600px;margin:auto;color:#18181b"><img src="https://gotujto.com/images/brand/gotujto-logo-light.png" alt="GotujTo" width="180" style="display:block;width:180px;height:auto;margin:0 0 24px" /><p>${greeting}</p><p>Wybraliśmy przepisy, których składniki są teraz w promocji.</p><ul style="padding:0;margin:24px 0">${recipeRows}</ul><p style="margin-top:28px;font-size:12px;color:#71717a">Jeśli nie chcesz już otrzymywać takich wiadomości, możesz <a href="${unsubscribeUrl}" style="color:#65a30d">zrezygnować z newslettera</a>.</p></main>`,
+                    htmlContent: `<main style="font-family:Arial,sans-serif;max-width:600px;margin:auto;color:#18181b"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="width:100%;margin:0 0 24px;background-color:#ffffff"><tr><td align="left" style="padding:20px 24px;background-color:#ffffff"><img src="https://gotujto.com/images/brand/gotujto-logo-light.png" alt="GotujTo" width="180" style="display:block;width:180px;height:auto" /></td></tr></table><div style="padding:0 24px"><p>${greeting}</p><p>Wybraliśmy przepisy, których składniki są teraz w promocji.</p><ul style="padding:0;margin:24px 0">${recipeRows}</ul><p style="margin-top:28px;font-size:12px;color:#71717a">Jeśli nie chcesz już otrzymywać takich wiadomości, możesz <a href="${unsubscribeUrl}" style="color:#65a30d">zrezygnować z newslettera</a>.</p></div></main>`,
                     textContent: `${recipient.name ? `Cześć ${recipient.name}!` : "Cześć!"}\n\nWybraliśmy przepisy, których składniki są teraz w promocji:\n${textRecipes}\n\nJeśli nie chcesz już otrzymywać takich wiadomości, możesz zrezygnować z newslettera: ${unsubscribeUrl}`,
                     headers: {"List-Unsubscribe": `<${unsubscribeUrl}>`},
                 }),
