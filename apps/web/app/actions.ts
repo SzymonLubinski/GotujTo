@@ -98,12 +98,12 @@ export async function addDealsAction(value: DealsFormValues) {
                 lowerBy,
             };
         });
-        await fetchMutation(api.deals.createDeals, {
+        const result = await fetchMutation(api.deals.createDeals, {
             adminSecret: getAdminSecret(),
             deals: data
         });
 
-        return {success: true}
+        return {success: true, ...result}
     } catch (error) {
         console.error("dodanie promocji:", error)
         return {
@@ -111,6 +111,56 @@ export async function addDealsAction(value: DealsFormValues) {
             error: "błąd w procesie dodania promocji",
         }
     }
+}
+
+export async function listLeafletMatchesAction() {
+    await requireAdminRequest();
+    return fetchQuery((api as any).leafletAliases.list, {adminSecret: getAdminSecret()}) as Promise<{sourceName: string; normalizedName: string; productId: string; productName: string | null}[]>;
+}
+
+export async function updateLeafletMatchAction(originalName: string, sourceName: string, productId: Id<"products">) {
+    await requireAdminRequest();
+    return fetchMutation((api as any).leafletAliases.update, {adminSecret: getAdminSecret(), originalName, sourceName, productId}) as Promise<{ok: true} | {ok: false; reason: "missing" | "duplicate"}>;
+}
+
+export async function removeLeafletMatchAction(normalizedName: string) {
+    await requireAdminRequest();
+    await fetchMutation((api as any).leafletAliases.remove, {adminSecret: getAdminSecret(), normalizedName});
+}
+
+export async function listIgnoredLeafletProductsAction() {
+    await requireAdminRequest();
+    return fetchQuery((api as any).leafletIgnored.list, {adminSecret: getAdminSecret()}) as Promise<{sourceName: string; normalizedName: string}[]>;
+}
+
+export async function ignoreLeafletProductAction(sourceName: string) {
+    await requireAdminRequest();
+    return fetchMutation((api as any).leafletIgnored.ignore, {adminSecret: getAdminSecret(), sourceName}) as Promise<{sourceName: string; normalizedName: string}>;
+}
+
+export async function restoreLeafletProductAction(normalizedName: string) {
+    await requireAdminRequest();
+    await fetchMutation((api as any).leafletIgnored.restore, {adminSecret: getAdminSecret(), normalizedName});
+}
+
+export async function rememberLeafletProductAction(sourceName: string, productId: Id<"products">) {
+    await requireAdminRequest();
+    return fetchMutation((api as any).leafletAliases.remember, {adminSecret: getAdminSecret(), sourceName, productId}) as Promise<{productName: string}>;
+}
+
+export async function createLeafletUploadAction() {
+    await requireAdminRequest();
+    return fetchMutation((api as any).leafletGemini.createUploadUrl, {adminSecret: getAdminSecret()}) as Promise<string>;
+}
+
+export async function startLeafletAnalysisAction(storageId: Id<"_storage">, fileName: string, store: string) {
+    await requireAdminRequest();
+    return fetchMutation((api as any).leafletGemini.start, {adminSecret: getAdminSecret(), storageId, fileName, store}) as Promise<string>;
+}
+
+export async function getLeafletAnalysisAction(id: string) {
+    await requireAdminRequest();
+    return fetchQuery((api as any).leafletGemini.get, {adminSecret: getAdminSecret(), id}) as Promise<{status: "queued" | "processing" | "complete" | "failed"; resultJson?: string; error?: string} | null>;
 }
 
 export async function sendTestNewsletterAction() {

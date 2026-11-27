@@ -1,7 +1,9 @@
 import {useMemo, useState} from "react";
 import {ActivityIndicator, FlatList, Pressable, useWindowDimensions, View} from "react-native";
 import {useLocalSearchParams, useRouter} from "expo-router";
-import {useQuery} from "convex/react";
+import {useConvexAuth, useMutation, useQuery} from "convex/react";
+import {CommunityReportButton} from "@/components/Moderation/CommunityReportButton";
+import {useToast} from "@/components/ui/toast";
 import {Image} from "expo-image";
 import {ArrowLeft, Image as ImageIcon, Play, UserRound} from "lucide-react-native";
 import {useSafeAreaInsets} from "react-native-safe-area-context";
@@ -17,6 +19,10 @@ type PublicTab = "recipes" | "blog";
 
 export default function PublicProfileScreen() {
     const router = useRouter();
+    const {isAuthenticated} = useConvexAuth();
+    const blockedUsers = useQuery(api.userDashboard.getBlockedUsers, {});
+    const setUserBlocked = useMutation(api.userDashboard.setUserBlocked);
+    const {toast} = useToast();
     const insets = useSafeAreaInsets();
     const {width} = useWindowDimensions();
     const {userId: userIdParam} = useLocalSearchParams<{userId?: string | string[]}>();
@@ -26,6 +32,17 @@ export default function PublicProfileScreen() {
         userId ? {userId} : "skip",
     );
     const [activeTab, setActiveTab] = useState<PublicTab>("recipes");
+    const isBlocked = !!userId && (blockedUsers ?? []).includes(userId);
+    async function toggleBlock() {
+        if (!isAuthenticated) { router.push("/(tabs)/profile" as never); return; }
+        if (!userId) return;
+        try {
+            await setUserBlocked({userId, blocked: !isBlocked});
+            toast({title: isBlocked ? "Użytkownik odblokowany." : "Użytkownik zablokowany.", variant: "success"});
+        } catch {
+            toast({title: "Nie udało się zmienić blokady.", variant: "destructive"});
+        }
+    }
     const thumbnailWidth = Math.max((width - 24) / 2, 0);
     const items = useMemo(
         () => activeTab === "recipes" ? result?.recipes ?? [] : result?.blogPosts ?? [],
@@ -68,13 +85,19 @@ export default function PublicProfileScreen() {
                         <Text className="text-xl font-bold text-white" numberOfLines={1}>{result.profile.name}</Text>
                     </View>
                 </View>
+                <View className="mt-4 flex-row items-center gap-3">
+                    <Pressable accessibilityRole="button" onPress={() => void toggleBlock()} className="rounded-full border border-white/20 px-4 py-2"><Text className="text-sm font-semibold text-white">{isBlocked ? "Odblokuj użytkownika" : "Zablokuj użytkownika"}</Text></Pressable>
+                    <CommunityReportButton targetType="user" targetId={userId} />
+                </View>
                 <View className="mt-4 flex-row gap-2">
                     <ProfileTabButton active={activeTab === "recipes"} label={`Przepisy (${result.recipes.length})`} onPress={() => setActiveTab("recipes")} />
                     <ProfileTabButton active={activeTab === "blog"} label={`Blog (${result.blogPosts.length})`} onPress={() => setActiveTab("blog")} />
                 </View>
             </View>
 
-            {items.length === 0 ? (
+            {isBlocked ? (
+                <View className="flex-1 items-center justify-center px-8"><Text className="text-center text-white/70">Ten użytkownik jest zablokowany. Możesz go odblokować powyżej.</Text></View>
+            ) : items.length === 0 ? (
                 <View className="flex-1 items-center justify-center px-8">
                     <Text className="text-center text-sm leading-6 text-white/55">Ten autor nie ma jeszcze opublikowanych {activeTab === "recipes" ? "przepisow" : "wpisow"}.</Text>
                 </View>

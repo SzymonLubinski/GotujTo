@@ -19,6 +19,7 @@ const typeLabels = {
 
 export default function BlogDetailsScreen() {
     const router = useRouter();
+    const blockedUsers = useQuery(api.userDashboard.getBlockedUsers, {});
     const insets = useSafeAreaInsets();
     const {width} = useWindowDimensions();
     const {blogId: blogIdParam} = useLocalSearchParams<{blogId?: string | string[]}>();
@@ -41,6 +42,10 @@ export default function BlogDetailsScreen() {
                 <Text className="text-center text-xl font-bold text-white">Nie znaleziono wpisu.</Text>
             </View>
         );
+    }
+
+    if (blog.authorUserId && (blockedUsers ?? []).includes(blog.authorUserId)) {
+        return <View className="flex-1 items-center justify-center bg-black px-6"><Text className="text-center text-white/70">Treść zablokowanego użytkownika jest ukryta. Aby ją zobaczyć, odblokuj autora na jego profilu.</Text><Pressable onPress={() => router.push(`/u/${blog.authorUserId}` as never)} className="mt-4 rounded-full bg-lime-400 px-5 py-3"><Text className="font-semibold text-black">Przejdź do profilu autora</Text></Pressable></View>;
     }
 
     const hasMedia = Boolean(blog.videoUrl?.trim()) || blog.images.length > 0;

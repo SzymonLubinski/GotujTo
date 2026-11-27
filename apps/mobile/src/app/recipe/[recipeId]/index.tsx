@@ -17,6 +17,7 @@ import ContentDetailActions from "@/components/Content/ContentDetailActions";
 
 export default function RecipeDetailsScreen() {
     const router = useRouter();
+    const blockedUsers = useQuery(api.userDashboard.getBlockedUsers, {});
     const {recipeId: recipeIdParam, productId} = useLocalSearchParams<{
         recipeId?: string | string[];
         productId?: string | string[];
@@ -95,6 +96,10 @@ export default function RecipeDetailsScreen() {
                 </Text>
             </View>
         );
+    }
+
+    if (result.recipe.authorUserId && (blockedUsers ?? []).includes(result.recipe.authorUserId)) {
+        return <View className="flex-1 items-center justify-center bg-black px-6"><Text className="text-center text-white/70">Treść zablokowanego użytkownika jest ukryta. Aby ją zobaczyć, odblokuj autora na jego profilu.</Text><Pressable onPress={() => router.push(`/u/${result.recipe.authorUserId}` as never)} className="mt-4 rounded-full bg-lime-400 px-5 py-3"><Text className="font-semibold text-black">Przejdź do profilu autora</Text></Pressable></View>;
     }
 
     const {recipe, ingredientGroups, steps} = result;

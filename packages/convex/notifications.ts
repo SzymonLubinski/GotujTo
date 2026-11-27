@@ -5,6 +5,8 @@ import {authComponent} from "./auth";
 import {requireAdmin} from "./lib/requireAdmin";
 import {stores} from "../shared/data/stableData";
 import {getIngredientLabel} from "../shared/functions/getIngredientLabel";
+import {sendPushBatches} from "./lib/pushDelivery";
+import {getEligibleNewsletterAddress} from "./lib/newsletterRecipient";
 
 async function requireUser(ctx: Parameters<typeof authComponent.getAuthUser>[0]) {
     const user = await authComponent.getAuthUser(ctx);
@@ -104,30 +106,48 @@ export const unsubscribeWithToken = internalMutation({
     },
 });
 
+function normalizePushToken(value: string) {
+    const token = value.trim();
+    if (!/^ExponentPushToken\[[^\]]+\]$|^ExpoPushToken\[[^\]]+\]$/.test(token)) {
+        throw new ConvexError({code: "INVALID_PUSH_TOKEN", message: "Nieprawidłowy identyfikator powiadomień."});
+    }
+    return token;
+}
+
 export const registerPushToken = mutation({
-    args: {
-        token: v.string(),
-        platform: v.union(v.literal("android"), v.literal("ios")),
-    },
+    args: {token: v.string(), platform: v.union(v.literal("android"), v.literal("ios"))},
     handler: async (ctx, args) => {
         const user = await requireUser(ctx);
-        const token = args.token.trim();
-
-        if (!/^ExponentPushToken\[[^\]]+\]$|^ExpoPushToken\[[^\]]+\]$/.test(token)) {
-            throw new ConvexError({code: "INVALID_PUSH_TOKEN", message: "Nieprawidłowy token powiadomień."});
-        }
-
-        const existing = await ctx.db
-            .query("pushSubscriptions")
-            .withIndex("by_user_token", index => index.eq("userId", user._id).eq("token", token))
-            .unique();
+        const token = normalizePushToken(args.token);
+        const existing = await ctx.db.query("pushSubscriptions").withIndex("by_token", index => index.eq("token", token)).collect();
+        const own = existing.find(entry => entry.userId === user._id);
+        await Promise.all(existing.filter(entry => entry._id !== own?._id).map(entry => ctx.db.delete(entry._id)));
         const value = {platform: args.platform, updatedAt: Date.now()};
+        if (own) await ctx.db.patch(own._id, value);
+        else await ctx.db.insert("pushSubscriptions", {userId: user._id, token, ...value});
+    },
+});
 
-        if (existing) {
-            await ctx.db.patch(existing._id, value);
-        } else {
-            await ctx.db.insert("pushSubscriptions", {userId: user._id, token, ...value});
-        }
+// Urządzenie może być używane przez różne konta. Zmiana konta usuwa stare
+// powiązania nawet wtedy, gdy na nowym koncie push jest wyłączony.
+export const detachPushDevice = mutation({
+    args: {token: v.string()},
+    handler: async (ctx, args) => {
+        await requireUser(ctx);
+        const token = normalizePushToken(args.token);
+        const entries = await ctx.db.query("pushSubscriptions").withIndex("by_token", index => index.eq("token", token)).collect();
+        await Promise.all(entries.map(entry => ctx.db.delete(entry._id)));
+    },
+});
+
+export const unregisterPushToken = mutation({
+    args: {token: v.string()},
+    handler: async (ctx, args) => {
+        const user = await requireUser(ctx);
+        const token = normalizePushToken(args.token);
+        const entries = await ctx.db.query("pushSubscriptions")
+            .withIndex("by_user_token", index => index.eq("userId", user._id).eq("token", token)).collect();
+        await Promise.all(entries.map(entry => ctx.db.delete(entry._id)));
     },
 });
 
@@ -169,26 +189,9 @@ const notificationArgs = {
 };
 
 async function deliver(tokens: string[], notification: {title: string; body: string; path?: string}) {
-    if (!tokens.length) return {delivered: 0};
-
-    const response = await fetch("https://exp.host/--/api/v2/push/send", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify(tokens.slice(0, 100).map(to => ({
-            to,
-            sound: "default",
-            title: notification.title,
-            body: notification.body,
-            ...(notification.path ? {data: {path: notification.path}} : {}),
-        }))),
-    });
-
-    if (!response.ok) {
-        console.error("Push: Expo odrzuciło wysyłkę.", {status: response.status});
-        return {delivered: 0};
-    }
-
-    return {delivered: Math.min(tokens.length, 100)};
+    const {accepted, failed} = await sendPushBatches(tokens, notification);
+    if (failed) console.error("Push: Expo nie przyjęło części powiadomień.", {failed});
+    return {delivered: accepted};
 }
 
 export const sendToUser = internalAction({
@@ -222,17 +225,30 @@ export const getPromotionHighlight = internalQuery({
     },
 });
 
-export const getNewsletterRecipients = internalQuery({
+export const getNewsletterRecipientIds = internalQuery({
     args: {},
-    handler: async ctx => await ctx.db.query("newsletterRecipients").collect(),
+    handler: async ctx => (await ctx.db.query("newsletterRecipients").collect()).map(recipient => recipient._id),
 });
 
-export const getNewsletterRecipientForEmail = internalQuery({
-    args: {email: v.string()},
-    handler: async (ctx, args) => await ctx.db
-        .query("newsletterRecipients")
-        .withIndex("by_email", index => index.eq("email", args.email))
-        .unique(),
+// Przed każdą wysyłką odczytujemy aktualną zgodę i potwierdzony adres konta.
+// Dzięki temu zmiana adresu albo usunięcie konta nie powodują wysyłki na stary adres.
+export const prepareNewsletterRecipient = internalMutation({
+    args: {recipientId: v.id("newsletterRecipients")},
+    handler: async (ctx, args) => {
+        const recipient = await ctx.db.get(args.recipientId);
+        if (!recipient) return null;
+        const preference = await ctx.db.query("notificationPreferences")
+            .withIndex("by_userId", index => index.eq("userId", recipient.userId)).unique();
+        if (!preference?.emailNewsletterEnabled) return null;
+        const user = await authComponent.getAnyUserById(ctx, recipient.userId);
+        const address = getEligibleNewsletterAddress(preference, user);
+        if (!address) return null;
+        const {email, name} = address;
+        if (recipient.email !== email || recipient.name !== name) {
+            await ctx.db.patch(recipient._id, {email, name, updatedAt: Date.now()});
+        }
+        return {id: recipient._id, email, name, unsubscribeToken: recipient.unsubscribeToken};
+    },
 });
 
 function escapeHtml(value: string) {
@@ -256,11 +272,7 @@ function formatSavings(value: number) {
 
 export const sendPromotionNewsletter = internalAction({
     args: {
-        recipients: v.optional(v.array(v.object({
-            email: v.string(),
-            name: v.optional(v.string()),
-            unsubscribeToken: v.string(),
-        }))),
+        recipientIds: v.optional(v.array(v.id("newsletterRecipients"))),
     },
     handler: async (ctx, args): Promise<{sent: number; failed: number}> => {
         const apiKey = process.env.BREVO_API_KEY?.trim();
@@ -285,9 +297,9 @@ export const sendPromotionNewsletter = internalAction({
             seenRecipeIds.add(recipeId);
             return true;
         }).slice(0, 3);
-        const recipients = args.recipients ?? await ctx.runQuery(internal.notifications.getNewsletterRecipients, {});
+        const recipientIds = args.recipientIds ?? await ctx.runQuery(internal.notifications.getNewsletterRecipientIds, {});
 
-        if (!highlights.length || !recipients.length) return {sent: 0, failed: 0};
+        if (!highlights.length || !recipientIds.length) return {sent: 0, failed: 0};
 
         const recipeRows = highlights.map(item => {
             const recipeUrl = `https://gotujto.com/recipe/${item.recipe._id}`;
@@ -305,7 +317,9 @@ export const sendPromotionNewsletter = internalAction({
             const savings = item.thrift > 0 ? `, Taniej do ${formatSavings(item.thrift)}!` : "";
             return `- ${item.recipe.name} (W promocji: ${item.dealIngredientCount} ${getIngredientLabel(item.dealIngredientCount)}${savings})\n  https://gotujto.com/recipe/${item.recipe._id}`;
         }).join("\n");
-        const results = await Promise.all(recipients.map(async recipient => {
+        const results = await Promise.allSettled(recipientIds.map(async recipientId => {
+            const recipient = await ctx.runMutation(internal.notifications.prepareNewsletterRecipient, {recipientId});
+            if (!recipient) return null;
             const unsubscribeUrl = `${siteUrl}/newsletter/unsubscribe?token=${encodeURIComponent(recipient.unsubscribeToken)}`;
             const greeting = recipient.name ? `Cześć ${escapeHtml(recipient.name)}!` : "Cześć!";
             const response = await fetch("https://api.brevo.com/v3/smtp/email", {
@@ -320,15 +334,15 @@ export const sendPromotionNewsletter = internalAction({
                     subject: "Pomysły z aktualnych promocji | GotujTo",
                     htmlContent: `<main style="font-family:Arial,sans-serif;max-width:600px;margin:auto;color:#18181b"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="width:100%;margin:0 0 24px;background-color:#ffffff"><tr><td align="left" style="padding:20px 24px;background-color:#ffffff"><img src="https://gotujto.com/images/brand/gotujto-logo-light.png" alt="GotujTo" width="180" style="display:block;width:180px;height:auto" /></td></tr></table><div style="padding:0 24px"><p>${greeting}</p><p>Wybraliśmy przepisy, których składniki są teraz w promocji.</p><ul style="padding:0;margin:24px 0">${recipeRows}</ul><p style="margin-top:28px;font-size:12px;color:#71717a">Jeśli nie chcesz już otrzymywać takich wiadomości, możesz <a href="${unsubscribeUrl}" style="color:#65a30d">zrezygnować z newslettera</a>.</p></div></main>`,
                     textContent: `${recipient.name ? `Cześć ${recipient.name}!` : "Cześć!"}\n\nWybraliśmy przepisy, których składniki są teraz w promocji:\n${textRecipes}\n\nJeśli nie chcesz już otrzymywać takich wiadomości, możesz zrezygnować z newslettera: ${unsubscribeUrl}`,
-                    headers: {"List-Unsubscribe": `<${unsubscribeUrl}>`},
+                    headers: {"List-Unsubscribe": `<${unsubscribeUrl}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"},
                 }),
             });
 
             return response.ok;
         }));
 
-        const sent = results.filter(Boolean).length;
-        const failed = results.length - sent;
+        const sent = results.filter(result => result.status === "fulfilled" && result.value === true).length;
+        const failed = results.filter(result => result.status === "rejected" || result.value === false).length;
         if (failed) console.error("Newsletter: część wiadomości Brevo nie została wysłana.", {failed});
         return {sent, failed};
     },
@@ -340,24 +354,21 @@ export const sendTestNewsletter = action({
     args: {adminSecret: v.string()},
     handler: async (ctx, args): Promise<{sent: number; failed: number}> => {
         requireAdmin(args.adminSecret);
-        const recipient = await ctx.runQuery(internal.notifications.getNewsletterRecipientForEmail, {
-            email: TEST_NEWSLETTER_RECIPIENT,
-        });
+        const recipientIds = await ctx.runQuery(internal.notifications.getNewsletterRecipientIds, {});
+        let recipientId: (typeof recipientIds)[number] | null = null;
+        for (const id of recipientIds) {
+            const recipient = await ctx.runMutation(internal.notifications.prepareNewsletterRecipient, {recipientId: id});
+            if (recipient?.email === TEST_NEWSLETTER_RECIPIENT) { recipientId = id; break; }
+        }
 
-        if (!recipient) {
+        if (!recipientId) {
             throw new ConvexError({
                 code: "NEWSLETTER_NOT_ENABLED",
-                message: "Adres testowy nie ma aktywnej zgody na newsletter.",
+                message: "Adres testowy nie ma aktywnej zgody na newsletter lub nie jest zweryfikowany.",
             });
         }
 
-        const result = await ctx.runAction(internal.notifications.sendPromotionNewsletter, {
-            recipients: [{
-                email: recipient.email,
-                ...(recipient.name ? {name: recipient.name} : {}),
-                unsubscribeToken: recipient.unsubscribeToken,
-            }],
-        });
+        const result = await ctx.runAction(internal.notifications.sendPromotionNewsletter, {recipientIds: [recipientId]});
 
         return result;
     },

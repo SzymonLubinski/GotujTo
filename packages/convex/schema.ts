@@ -67,6 +67,36 @@ export default defineSchema({
     }).index('by_store', ['store'])
         .index('by_store_endsAt', ['store', 'endsAt']),
 
+    leafletProductCatalogs: defineTable({
+        name: v.string(),
+        products: v.array(v.object({productId: v.id("products"), name: v.string()})),
+        updatedAt: v.number(),
+    }).index("by_name", ["name"]),
+
+    leafletProductAliases: defineTable({
+        normalizedName: v.string(),
+        sourceName: v.string(),
+        productId: v.id("products"),
+        updatedAt: v.number(),
+    }).index("by_normalized_name", ["normalizedName"]),
+
+    leafletIgnoredProducts: defineTable({
+        normalizedName: v.string(),
+        sourceName: v.string(),
+        updatedAt: v.number(),
+    }).index("by_normalized_name", ["normalizedName"]),
+
+    leafletAnalysisJobs: defineTable({
+        storageId: v.id("_storage"),
+        fileName: v.string(),
+        store: v.union(...stores.map((store) => v.literal(store))),
+        compareCatalog: v.optional(v.boolean()),
+        status: v.union(v.literal("queued"), v.literal("processing"), v.literal("complete"), v.literal("failed")),
+        resultJson: v.optional(v.string()),
+        error: v.optional(v.string()),
+        createdAt: v.number(),
+    }).index("by_createdAt", ["createdAt"]),
+
     contactRateLimits: defineTable({
         // HMAC adresu IP. Nie zapisujemy surowego adresu IP ani e-maila.
         key: v.string(),
@@ -108,7 +138,8 @@ export default defineSchema({
         updatedAt: v.number(),
     })
         .index("by_user_token", ["userId", "token"])
-        .index("by_userId", ["userId"]),
+        .index("by_userId", ["userId"])
+        .index("by_token", ["token"]),
 
     favoriteRecipes: defineTable({
         userId: v.string(),
@@ -147,6 +178,25 @@ export default defineSchema({
     })
         .index("by_blog_createdAt", ["blogId", "createdAt"])
         .index("by_authorId", ["authorId"]),
+
+    userBlocks: defineTable({
+        blockerId: v.string(),
+        blockedId: v.string(),
+        createdAt: v.number(),
+    }).index("by_blocker_blocked", ["blockerId", "blockedId"]).index("by_blocked", ["blockedId"]),
+
+    communitySuspensions: defineTable({
+        userId: v.string(),
+        createdAt: v.number(),
+    }).index("by_userId", ["userId"]),
+
+    communityReports: defineTable({
+        reporterId: v.string(),
+        targetType: v.union(v.literal("user"), v.literal("recipe"), v.literal("blog")),
+        targetId: v.string(),
+        createdAt: v.number(),
+        reviewedAt: v.optional(v.number()),
+    }).index("by_reporter_createdAt", ["reporterId", "createdAt"]).index("by_target", ["targetType", "targetId"]).index("by_createdAt", ["createdAt"]),
 
     commentReports: defineTable({
         targetType: v.union(v.literal("recipe"), v.literal("blog")),

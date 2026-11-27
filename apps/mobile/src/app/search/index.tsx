@@ -13,6 +13,7 @@ type SearchRecipe = SearchResultsType["recipesByName"][number];
 
 export default function SearchScreen() {
     const router = useRouter();
+    const blockedUsers = useQuery(api.userDashboard.getBlockedUsers, {});
     const [query, setQuery] = useState("");
     const [debouncedQuery, setDebouncedQuery] = useState("");
     const normalizedQuery = query.trim();
@@ -34,15 +35,17 @@ export default function SearchScreen() {
             return [];
         }
 
+        const blocked = new Set(blockedUsers ?? []);
+        const visible = (recipes: SearchRecipe[]) => recipes.filter(recipe => !recipe.authorUserId || !blocked.has(recipe.authorUserId));
         return [
-            {title: "Przepisy", recipes: results.recipesByName},
+            {title: "Przepisy", recipes: visible(results.recipesByName)},
             ...(isVegeAndVeganQuery(debouncedQuery)
-                ? [{title: "Vege i wegan", recipes: results.categories.recipesByDiets}]
-                : groupByCategory(results.categories.recipesByDiets, recipe => recipe.diets, debouncedQuery)),
-            ...groupByCategory(results.categories.recipesByOccasions, recipe => recipe.occasions, debouncedQuery),
-            ...groupByCategory(results.categories.recipesByMealTypes, recipe => recipe.types, debouncedQuery),
+                ? [{title: "Vege i wegan", recipes: visible(results.categories.recipesByDiets)}]
+                : groupByCategory(visible(results.categories.recipesByDiets), recipe => recipe.diets, debouncedQuery)),
+            ...groupByCategory(visible(results.categories.recipesByOccasions), recipe => recipe.occasions, debouncedQuery),
+            ...groupByCategory(visible(results.categories.recipesByMealTypes), recipe => recipe.types, debouncedQuery),
         ].filter(section => section.recipes.length > 0);
-    }, [debouncedQuery, results]);
+    }, [debouncedQuery, results, blockedUsers]);
 
     return (
         <View className="flex-1 bg-black">

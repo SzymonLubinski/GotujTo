@@ -13,7 +13,8 @@ import {RecipeSubmissionForm} from "@/components/Submission/RecipeSubmissionForm
 import {BlogSubmissionForm} from "@/components/Submission/BlogSubmissionForm";
 import {ProfileAvatarForm} from "@/components/Profile/ProfileAvatarForm";
 import {recordAuthDiagnostic} from "@/lib/authDiagnostics";
-import {requestExpoPushToken} from "@/lib/pushNotifications";
+import {clearSavedPushDevice, getExpoPushTokenIfGranted, getSavedPushDevice, requestExpoPushToken, savePushDevice} from "@/lib/pushNotifications";
+import {runPushDeviceOperation} from "@/lib/pushDeviceSync";
 
 type ProfileTab = "settings" | "favorites" | "fridge" | "recipes" | "blog";
 type Submission = Doc<"recipeSubmissions"> | Doc<"blogSubmissions">;
@@ -42,7 +43,9 @@ export function ProfileDashboard() {
     const {isAuthenticated, isLoading: isAuthLoading} = useConvexAuth();
     const [activeTab, setActiveTab] = useState<ProfileTab>("favorites");
     const syncPublicProfile = useMutation(api.userDashboard.syncPublicProfile);
+    const unregisterPushToken = useMutation(api.notifications.unregisterPushToken);
     const favoriteRecipes = useQuery(api.userDashboard.getFavoriteRecipes, isAuthenticated ? {} : "skip");
+    const blockedUsers = useQuery(api.userDashboard.getBlockedUsers, isAuthenticated ? {} : "skip");
     const fridgeProducts = useQuery(api.userDashboard.getFridgeProducts, isAuthenticated ? {} : "skip");
     const recipeSubmissions = useQuery(api.userDashboard.getRecipeSubmissions, isAuthenticated ? {} : "skip");
     const blogSubmissions = useQuery(api.userDashboard.getBlogSubmissions, isAuthenticated ? {} : "skip");
@@ -62,7 +65,14 @@ export function ProfileDashboard() {
 
     async function handleSignOut() {
         try {
-            const result = await authClient.signOut();
+            const result = await runPushDeviceOperation(async () => {
+                const token = await getSavedPushDevice() ?? (await getExpoPushTokenIfGranted())?.token;
+                if (token) {
+                    await unregisterPushToken({token});
+                    await clearSavedPushDevice();
+                }
+                return await authClient.signOut();
+            });
             if (result.error) {
                 toast({title: getErrorMessage(result.error, "Nie udało się wylogować."), variant: "destructive"});
                 return;
@@ -80,7 +90,7 @@ export function ProfileDashboard() {
     />;
 
     let content: ReactNode;
-    if (activeTab === "favorites") content = <FavoritesTab recipes={favoriteRecipes} />;
+    if (activeTab === "favorites") content = <FavoritesTab recipes={favoriteRecipes?.filter(recipe => !recipe.authorUserId || !(blockedUsers ?? []).includes(recipe.authorUserId))} />;
     else if (activeTab === "fridge") content = <FridgeTab products={fridgeProducts} />;
     else if (activeTab === "recipes") content = <SubmissionTabWithForm kind="recipe" submissions={recipeSubmissions} />;
     else if (activeTab === "blog") content = <SubmissionTabWithForm kind="blog" submissions={blogSubmissions} />;
@@ -165,17 +175,20 @@ function SettingsTab({email, image, onSignOut}: {email: string; image?: string |
     async function updateNotificationSetting(setting: "newsletter" | "push", enabled: boolean) {
         setIsNotificationPending(true);
         try {
-            let nextPushEnabled = pushEnabled;
-            if (setting === "push") {
-                nextPushEnabled = enabled;
-                if (enabled) {
-                    const registration = await requestExpoPushToken();
-                    await registerPushToken(registration);
+            await runPushDeviceOperation(async () => {
+                let nextPushEnabled = pushEnabled;
+                if (setting === "push") {
+                    nextPushEnabled = enabled;
+                    if (enabled) {
+                        const registration = await requestExpoPushToken();
+                        await savePushDevice(registration.token);
+                        await registerPushToken(registration);
+                    }
                 }
-            }
-            await updateNotificationPreferences({
-                emailNewsletterEnabled: setting === "newsletter" ? enabled : emailNewsletterEnabled,
-                pushEnabled: nextPushEnabled,
+                await updateNotificationPreferences({
+                    emailNewsletterEnabled: setting === "newsletter" ? enabled : emailNewsletterEnabled,
+                    pushEnabled: nextPushEnabled,
+                });
             });
             toast({title: enabled ? "Ustawienie powiadomień zapisane." : "Powiadomienia zostały wyłączone.", variant: "success"});
         } catch (error) {
@@ -273,7 +286,9 @@ function SettingsTab({email, image, onSignOut}: {email: string; image?: string |
                 disabled={isNotificationPending || notificationPreferences === undefined}
                 onValueChange={value => void updateNotificationSetting("push", value)}
             />
+            {pushEnabled && <Pressable disabled={isNotificationPending} onPress={() => void updateNotificationSetting("push", true)} className="items-center rounded-full border border-lime-400/40 px-4 py-3"><Text className="font-semibold text-lime-300">Włącz powiadomienia na tym urządzeniu</Text></Pressable>}
         </SettingsCard>
+        <BlockedUsersSettings />
         {hasCredentialAccount ? <>
             <SettingsCard icon={<Mail size={20} color="#a3e635" />} title="Zmien adres e-mail" description="Potwierdzisz zmiane linkiem wyslanym na nowy adres.">
                 <SettingsInput label="Nowy adres e-mail" value={newEmail} onChangeText={setNewEmail} autoCapitalize="none" autoComplete="email" keyboardType="email-address" />
@@ -297,6 +312,23 @@ function SettingsTab({email, image, onSignOut}: {email: string; image?: string |
         </SettingsCard>}
         <Pressable onPress={() => void onSignOut()} className="mt-3 flex-row items-center justify-center gap-2 rounded-full border border-red-400/30 bg-red-950/20 py-3 active:bg-red-950/40"><LogOut size={18} color="#fecaca" /><Text className="font-semibold text-red-100">Wyloguj sie</Text></Pressable>
     </View>;
+}
+
+function BlockedUsersSettings() {
+    const users = useQuery(api.userDashboard.getBlockedUserProfiles, {});
+    const setBlocked = useMutation(api.userDashboard.setUserBlocked);
+    const {toast} = useToast();
+    async function unblock(userId: string) {
+        try {
+            await setBlocked({userId, blocked: false});
+            toast({title: "Użytkownik odblokowany.", variant: "success"});
+        } catch {
+            toast({title: "Nie udało się odblokować użytkownika.", variant: "destructive"});
+        }
+    }
+    return <SettingsCard icon={<UserRound size={20} color="#a3e635" />} title="Zablokowani użytkownicy" description="Tutaj możesz zarządzać swoimi blokadami.">
+        {users === undefined ? <ActivityIndicator color="#a3e635" /> : users.length === 0 ? <Text className="text-sm text-white/60">Nie blokujesz żadnych użytkowników.</Text> : users.map(user => <View key={user.userId} className="flex-row items-center justify-between gap-3"><Text className="flex-1 text-white">{user.name}</Text><Pressable accessibilityRole="button" onPress={() => void unblock(user.userId)} className="rounded-full border border-white/20 px-3 py-2"><Text className="text-sm font-semibold text-white">Odblokuj</Text></Pressable></View>)}
+    </SettingsCard>;
 }
 
 function NotificationOption({label, description, value, disabled, onValueChange}: {label: string; description: string; value: boolean; disabled: boolean; onValueChange: (value: boolean) => void}) {

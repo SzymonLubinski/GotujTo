@@ -48,6 +48,7 @@ export default function ProductInputController<
                 ref={field.ref}
                 name={field.name}
                 onBlur={field.onBlur}
+                onFocus={() => setOpenSuggestionList(true)}
                 placeholder={placeholder}
                 aria-label={label}
                 aria-invalid={fieldState.invalid}

@@ -43,6 +43,7 @@ const navigationGroups: NavigationGroup[] = [
             {href: "/admin/recipe-submissions", label: "Przepisy klientów", icon: ClipboardCheck},
             {href: "/admin/blog-submissions", label: "Blog klientów", icon: BookOpenCheck},
             {href: "/admin/comment-reports", label: "Zgloszone komentarze", icon: Flag},
+            {href: "/admin/community-reports", label: "Zgłoszenia społeczności", icon: Flag},
         ],
     },
 ];

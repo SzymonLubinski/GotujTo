@@ -1,6 +1,6 @@
 import {useState} from "react";
 import {ActivityIndicator, Pressable, TextInput, View} from "react-native";
-import {AlertTriangle, Flag, MessageCircle, Send, Trash2} from "lucide-react-native";
+import {AlertTriangle, Ban, Flag, MessageCircle, Send, Trash2} from "lucide-react-native";
 import {useMutation, useQuery, useConvexAuth} from "convex/react";
 import {useRouter} from "expo-router";
 
@@ -32,6 +32,10 @@ function formatCommentDate(createdAt: number) {
 function getErrorMessage(error: unknown) {
     const message = error instanceof Error ? error.message : "";
 
+    if (message.includes("PUBLISHING_SUSPENDED") || message.includes("Dodawanie treści na tym koncie")) {
+        return "Dodawanie treści na tym koncie zostało ograniczone. Skontaktuj się z GotujTo.";
+    }
+
     if (message.includes("wulgarn")) {
         return "Komentarz nie może zawierać wulgaryzmów.";
     }
@@ -61,6 +65,7 @@ export default function CommentsSection({target, contentId}: CommentsSectionProp
     );
     const addRecipeComment = useMutation(api.userDashboard.addRecipeComment);
     const addBlogComment = useMutation(api.userDashboard.addBlogComment);
+    const blockUser = useMutation(api.userDashboard.setUserBlocked);
     const reportRecipeComment = useMutation(api.userDashboard.reportRecipeComment);
     const reportBlogComment = useMutation(api.userDashboard.reportBlogComment);
     const deleteOwnRecipeComment = useMutation(api.userDashboard.deleteOwnRecipeComment);
@@ -122,6 +127,16 @@ export default function CommentsSection({target, contentId}: CommentsSectionProp
         })();
     }
 
+    async function handleBlockUser(authorId: string) {
+        if (!isAuthenticated) { router.push("/(tabs)/profile" as never); return; }
+        try {
+            await blockUser({userId: authorId, blocked: true});
+            toast({title: "Użytkownik zablokowany.", description: "Możesz go odblokować na jego profilu.", variant: "success"});
+        } catch {
+            toast({title: "Nie udało się zablokować użytkownika.", variant: "destructive"});
+        }
+    }
+
     async function confirmDeleteComment() {
         if (!commentToDelete) return;
 
@@ -174,12 +189,13 @@ export default function CommentsSection({target, contentId}: CommentsSectionProp
                             />
                             <View className="min-w-0 flex-1">
                                 <View className="flex-row items-center gap-2">
-                                    <Text className="flex-1 font-semibold text-white" numberOfLines={1}>
+                                    <Text onPress={() => router.push(`/u/${comment.authorId}` as never)} className="flex-1 font-semibold text-white" numberOfLines={1}>
                                         {comment.authorName}
                                     </Text>
                                     <Text className="text-xs text-white/45">
                                         {formatCommentDate(comment.createdAt)}
                                     </Text>
+                                    {!comment.isOwn && <Pressable accessibilityRole="button" accessibilityLabel="Zablokuj autora komentarza" hitSlop={10} onPress={() => void handleBlockUser(comment.authorId)}><Ban size={16} color="rgba(255,255,255,0.55)" /></Pressable>}
                                     <Pressable
                                         accessibilityRole="button"
                                         accessibilityLabel={comment.isOwn ? "Usuń komentarz" : "Zgłoś komentarz"}

@@ -1,3 +1,4 @@
+import {CommunityReportButton} from "@/components/Moderation/CommunityReportButton";
 import {useMemo, useState, type ReactNode} from "react";
 import {ActivityIndicator, Modal, Pressable, ScrollView, Share, View} from "react-native";
 import {Heart, MessageCircle, Share2, X} from "lucide-react-native";
@@ -100,6 +101,7 @@ export default function ShortActions(props: ShortActionsProps) {
                 <ActionWithCount label="Otwórz komentarze" count={commentCount} onPress={() => setIsCommentsOpen(true)}>
                     <MessageCircle size={27} color="#ffffff" strokeWidth={2.6} />
                 </ActionWithCount>
+                <CommunityReportButton targetType={props.target} targetId={props.contentId} />
                 <Pressable accessibilityRole="button" accessibilityLabel="Udostępnij" hitSlop={10} onPress={() => void handleShare()} className="items-center py-1 active:opacity-60">
                     <Share2 size={27} color="#ffffff" strokeWidth={2.6} />
                 </Pressable>

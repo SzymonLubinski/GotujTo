@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "951772364911",
+    "project_id": "maximal-chemist-511415-c6",
+    "storage_bucket": "maximal-chemist-511415-c6.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:951772364911:android:aba92358fb2874d4830d9a",
+        "android_client_info": {
+          "package_name": "com.gotujto.app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "951772364911-eooje7fqlio8q9g9r21h4v6pfub3c6ib.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyB5c4dalUhhlhpeFx9EBKQGyO0Z_0pKHg0"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "951772364911-eooje7fqlio8q9g9r21h4v6pfub3c6ib.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

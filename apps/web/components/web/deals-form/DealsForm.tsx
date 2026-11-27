@@ -11,7 +11,8 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { FieldGroup } from "@/components/ui/field"
 import ProductInputController from "@/components/controllers/ProductInputController";
-import {addDealsAction} from "@/app/actions";
+import {addDealsAction, rememberLeafletProductAction} from "@/app/actions";
+import LeafletImport, {type LeafletOffer, type LeafletResult} from "./LeafletImport"
 
 function toDateTimeLocalValue(date: Date) {
     const timezoneOffset = date.getTimezoneOffset() * 60_000
@@ -38,30 +39,77 @@ function createInitialDeal(): DealsFormValues["deals"][number] {
 export default function DealsForm() {
     const [initialValues] = useState<DealsFormValues>(() => ({deals: [createInitialDeal()]}))
     const [submitError, setSubmitError] = useState<string | null>(null)
-    const [submitSuccess, setSubmitSuccess] = useState(false)
+    const [submitSuccess, setSubmitSuccess] = useState<string | null>(null)
+    const [sourceOffers, setSourceOffers] = useState<(LeafletOffer | null)[]>([null])
+    const [savingMatch, setSavingMatch] = useState<string | null>(null)
+    const [matchMessages, setMatchMessages] = useState<Record<string, {ok: boolean; message: string} | undefined>>({})
 
     const form = useForm<DealsFormValues>({
         resolver: zodResolver(dealsFormSchema),
         defaultValues: initialValues,
     })
 
-    const { fields, append, remove } = useFieldArray({
+    const { fields, append, remove, replace } = useFieldArray({
         control: form.control,
         name: "deals",
     })
 
     async function onSubmit(values: DealsFormValues) {
         setSubmitError(null)
-        setSubmitSuccess(false)
+        setSubmitSuccess(null)
         try {
             const response = await addDealsAction(values);
+            if (!response.success || !("inserted" in response)) {
+                setSubmitError(response.error ?? "Nie udalo sie dodac promocji.")
+                return
+            }
             form.reset({
                 deals: [createInitialDeal()],
             })
-            setSubmitSuccess(true)
+            setSourceOffers([null])
+            setSubmitSuccess(`Dodano promocje: ${response.inserted}. Pominięto identyczne wpisy: ${response.skipped}.`)
         } catch (error) {
             setSubmitError(error instanceof Error ? error.message : "Nie udało się dodać promocji.")
         }
+    }
+
+    async function rememberMatch(index: number, rowId: string) {
+        const sourceName = sourceOffers[index]?.productName?.trim()
+        const productId = form.getValues("deals")[index]?.productId
+        if (!sourceName || !productId) {
+            setMatchMessages(previous => ({...previous, [rowId]: {ok: false, message: "Najpierw wybierz produkt z bazy."}}))
+            return
+        }
+        setSavingMatch(rowId)
+        setMatchMessages(previous => ({...previous, [rowId]: undefined}))
+        try {
+            const saved = await rememberLeafletProductAction(sourceName, productId)
+            setMatchMessages(previous => ({...previous, [rowId]: {ok: true, message: "Zapamiętano: " + sourceName + " → " + saved.productName}}))
+        } catch {
+            setMatchMessages(previous => ({...previous, [rowId]: {ok: false, message: "Nie udało się zapamiętać dopasowania. Sprawdź, czy produkt istnieje."}}))
+        } finally {
+            setSavingMatch(null)
+        }
+    }
+
+    function importOffers(result: LeafletResult, offers: LeafletOffer[]) {
+        const imported = offers.map(offer => ({
+            productId: (offer.matchedProductId || "") as Id<"products">,
+            store: result.store,
+            dealPrice: offer.dealPrice ?? undefined,
+            regularPrice: offer.regularPrice ?? undefined,
+            promotionDescription: "",
+            startsAt: offer.startsAt ? `${offer.startsAt}T00:00` : "",
+            endsAt: offer.endsAt ? `${offer.endsAt}T23:59` : "",
+        }))
+        if (fields.length === 1 && !form.formState.isDirty && sourceOffers[0] === null) {
+            replace(imported)
+            setSourceOffers(offers)
+        } else {
+            append(imported)
+            setSourceOffers(previous => [...previous, ...offers])
+        }
+        setSubmitSuccess(null)
     }
 
     return (
@@ -70,6 +118,7 @@ export default function DealsForm() {
                 <h1 className="text-2xl font-semibold tracking-tight">Dodaj promocje</h1>
                 <p className="mt-1 text-sm text-muted-foreground">Dodaj jednocześnie kilka promocji na produkty.</p>
             </header>
+            <LeafletImport onImport={importOffers} />
             <FormProvider {...form}>
                 <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-6">
                     <div className="space-y-4">
@@ -78,13 +127,16 @@ export default function DealsForm() {
                                 <CardHeader className="flex flex-row items-start justify-between gap-4">
                                     <div className="space-y-1">
                                         <CardTitle className="text-lg">Promocja {index + 1}</CardTitle>
-                                        <CardDescription>Wybierz produkt i uzupełnij dane promocji.</CardDescription>
+                                        {sourceOffers[index]?.warnings?.map((warning, warningIndex) => <p key={warningIndex} className="text-sm text-orange-400">{warning}</p>)}
+                                        <CardDescription>{sourceOffers[index] ? "Oryginalna nazwa z gazetki, str. " + sourceOffers[index]?.page + ": " + (sourceOffers[index]?.originalProductName ?? sourceOffers[index]?.productName) + (sourceOffers[index]?.unit ? " (" + sourceOffers[index]?.unit + ")" : "") : "Wybierz produkt i uzupełnij dane promocji."}</CardDescription>
+                                        {sourceOffers[index] && <p className="text-sm"><span className="font-medium">{sourceOffers[index]?.matchSource === "rememberedVariant" ? "Zapamiętany wariant: " : sourceOffers[index]?.matchSource === "remembered" ? "Zapamiętane dopasowanie: " : "Propozycja AI: "}</span>{sourceOffers[index]?.matchedProductName || "brak pewnego dopasowania"}</p>}
+                                        {sourceOffers[index]?.matchUnavailable && <p className="text-sm text-orange-400">Propozycja nie jest dostępna w aktualnej bazie — wybierz produkt ręcznie.</p>}
                                     </div>
                                     <Button type="button"
                                             variant="ghost"
                                             size="icon"
                                             disabled={fields.length === 1}
-                                            onClick={() => remove(index)}
+                                            onClick={() => { remove(index); setSourceOffers(previous => previous.filter((_, i) => i !== index)) }}
                                             aria-label={`Usuń promocję ${index + 1}`}
                                     >
                                         <Trash2 className="size-4" />
@@ -95,12 +147,21 @@ export default function DealsForm() {
                                         <div className="grid gap-4 sm:grid-cols-2">
                                             <ProductInputController name={`deals.${index}.productId`}
                                                                     label="Produkt"
+                                                                    initialProductName={sourceOffers[index]?.matchedProductName || sourceOffers[index]?.productName}
+                                                                    onProductNameChange={() => setMatchMessages(previous => ({...previous, [deal.id]: undefined}))}
                                             />
                                             <InputController name={`deals.${index}.store` as const}
                                                              label="Sklep"
                                                              placeholder="np. Lidl"
                                             />
                                         </div>
+                                        {sourceOffers[index] && <div className="space-y-1">
+                                            <Button type="button" variant="outline" disabled={savingMatch !== null} onClick={() => rememberMatch(index, deal.id)}>
+                                                {savingMatch === deal.id ? "Zapisywanie..." : "Zapamiętaj to dopasowanie"}
+                                            </Button>
+                                            <p className="text-xs text-muted-foreground">Zapamiętywana nazwa: {sourceOffers[index]?.productName}</p>
+                                            {matchMessages[deal.id] && <p role="status" className={matchMessages[deal.id]?.ok ? "text-sm text-green-500" : "text-sm text-destructive"}>{matchMessages[deal.id]?.message}</p>}
+                                        </div>}
                                         <div className="grid gap-4 sm:grid-cols-3">
                                             <NumberInputController name={`deals.${index}.dealPrice` as const}
                                                                    label="Cena promocyjna"
@@ -130,7 +191,7 @@ export default function DealsForm() {
                     <Button type="button"
                             variant="outline"
                             className="w-full"
-                            onClick={() => append(createInitialDeal())}
+                            onClick={() => { append(createInitialDeal()); setSourceOffers(previous => [...previous, null]) }}
                     >
                         <Plus className="size-4" />
                         Dodaj kolejną promocję
@@ -142,7 +203,7 @@ export default function DealsForm() {
                     )}
                     {submitSuccess && (
                         <p role="status" className="text-sm text-green-600">
-                            Promocje zostały dodane.
+                            {submitSuccess}
                         </p>
                     )}
                     <Button type="submit"

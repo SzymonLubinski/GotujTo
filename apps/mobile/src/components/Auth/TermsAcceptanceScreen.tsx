@@ -93,6 +93,8 @@ export default function TermsAcceptanceScreen() {
                             <Pressable onPress={() => void openLegalPage("/polityka-prywatnosci")}><Text className="text-sm font-semibold text-lime-300">Polityka prywatności</Text></Pressable>
                         </View>
 
+                        <Pressable accessibilityRole="link" onPress={() => void Linking.openURL("mailto:szymon.lubinski.it@gmail.com?subject=Pro%C5%9Bba%20o%20usuni%C4%99cie%20konta%20GotujTo")} className="mt-5"><Text className="text-sm text-white/70 underline">Nie chcesz akceptować? Poproś o usunięcie konta</Text></Pressable>
+
                         {error && <View className="mt-5 rounded-xl border border-red-400/30 bg-red-950/40 px-4 py-3"><Text className="text-sm leading-5 text-red-100">{error}</Text></View>}
 
                         <Pressable disabled={isPending} onPress={() => void handleContinue()} className="mt-7 h-12 items-center justify-center rounded-full bg-lime-400 active:bg-lime-300 disabled:opacity-50">

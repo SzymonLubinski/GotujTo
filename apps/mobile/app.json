@@ -19,7 +19,8 @@
       },
       "predictiveBackGestureEnabled": false,
       "package": "com.gotujto.app",
-      "permissions": [
+      "googleServicesFile": "./google-services.json",
+      "blockedPermissions": [
         "android.permission.RECORD_AUDIO"
       ]
     },
@@ -38,7 +39,12 @@
         }
       ],
       "expo-image",
-      "expo-image-picker",
+      [
+        "expo-image-picker",
+        {
+          "microphonePermission": false
+        }
+      ],
       "expo-notifications",
       "expo-video",
       "expo-secure-store",

@@ -1,3 +1,4 @@
+import {CommunityReportButton} from "@/components/Moderation/CommunityReportButton";
 import {useState} from "react";
 import {ActivityIndicator, Pressable, Share, View} from "react-native";
 import {Heart, Share2} from "lucide-react-native";
@@ -86,6 +87,7 @@ export default function ContentDetailActions(props: ContentDetailActionsProps) {
 
     return (
         <View className="flex-row items-center gap-2">
+            <CommunityReportButton targetType={props.target} targetId={props.contentId} />
             <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={isFavorite ? "Usun z ulubionych" : "Dodaj do ulubionych"}

@@ -8,7 +8,7 @@ export const dateTimeSchema = z.string().min(1, "Wybierz datę").refine(value =>
 
 export const dealSchema = z
     .object({
-        productId: z.custom<Id<"products">>(),
+        productId: z.custom<Id<"products">>(value => typeof value === "string" && value.trim().length > 0, "Wybierz produkt"),
         store: z.enum(stores),
         dealPrice: z.number().positive("Cena promocyjna musi być większa od 0").optional(),
         regularPrice: z.number().positive("Cena regularna musi być większa od 0").optional(),
@@ -24,11 +24,11 @@ export const dealSchema = z
         const hasDealPrice = deal.dealPrice !== undefined;
         const hasRegularPrice = deal.regularPrice !== undefined;
 
-        if (hasDealPrice !== hasRegularPrice) {
+        if (!hasDealPrice && hasRegularPrice) {
             context.addIssue({
                 code: "custom",
                 path: ["dealPrice"],
-                message: "Podaj obie ceny albo pozostaw obie puste.",
+                message: "Podaj cenę promocyjną lub usuń cenę regularną.",
             });
         }
 

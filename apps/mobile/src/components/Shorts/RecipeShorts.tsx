@@ -1,4 +1,6 @@
-import {useEffect, useRef, useState} from "react";
+import {useEffect, useMemo, useRef, useState} from "react";
+import {useConvexAuth, useQuery} from "convex/react";
+import {api} from "@gotujto/convex/_generated/api";
 import {FlatList, useWindowDimensions, type ViewToken} from "react-native";
 import {type Id} from "@gotujto/convex/_generated/dataModel";
 import {type ShortsFeedItem} from "@gotujto/shared/types/result-type";
@@ -17,20 +19,35 @@ type RecipeShortsProps = {
 
 export default function RecipeShorts({items, onApproachingEnd, productIds}: RecipeShortsProps) {
     const {width, height} = useWindowDimensions();
+    const {isAuthenticated} = useConvexAuth();
+    const blockedUsers = useQuery(api.userDashboard.getBlockedUsers, {});
+    const visibleItems = useMemo(() => {
+        if (isAuthenticated && blockedUsers === undefined) return [];
+        const blocked = new Set(blockedUsers ?? []);
+        return items.filter(item => {
+            if (item.type === "social") return true;
+            const authorId = item.type === "recipe" ? item.data.recipe.authorUserId : item.data.authorUserId;
+            return !authorId || !blocked.has(authorId);
+        });
+    }, [items, blockedUsers, isAuthenticated]);
     const [isMuted, setIsMuted] = useState(true);
     const [activeItemIndex, setActiveItemIndex] = useState(0);
     const verticalListRef = useRef<FlatList<ShortsFeedItem>>(null);
     const lastTriggeredBoundaryRef = useRef<string | null>(null);
-    const itemsRef = useRef(items);
+    const itemsRef = useRef(visibleItems);
     const onApproachingEndRef = useRef(onApproachingEnd);
 
     useEffect(() => {
-        itemsRef.current = items;
-    }, [items]);
+        itemsRef.current = visibleItems;
+    }, [visibleItems]);
 
     useEffect(() => {
         onApproachingEndRef.current = onApproachingEnd;
     }, [onApproachingEnd]);
+
+    useEffect(() => {
+        if (blockedUsers !== undefined && items.length > 0 && visibleItems.length === 0) onApproachingEndRef.current?.();
+    }, [items.length, visibleItems.length, blockedUsers]);
 
     // FlatList requires this callback's identity to remain unchanged after mount.
     const [onViewableItemsChanged] = useState(() =>
@@ -71,7 +88,7 @@ export default function RecipeShorts({items, onApproachingEnd, productIds}: Reci
     return (
         <FlatList<ShortsFeedItem>
             ref={verticalListRef}
-            data={items}
+            data={visibleItems}
             keyExtractor={item => item.id}
             renderItem={({item, index}) => {
                 if (item.type === "social") {

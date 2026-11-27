@@ -35,6 +35,11 @@ async function requireUser(ctx: AuthenticatedCtx) {
     return user;
 }
 
+async function requirePublishingAllowed(ctx: MutationCtx, userId: string) {
+    const suspension = await ctx.db.query("communitySuspensions").withIndex("by_userId", index => index.eq("userId", userId)).unique();
+    if (suspension) throw new ConvexError({code: "PUBLISHING_SUSPENDED", message: "Dodawanie treści na tym koncie zostało ograniczone. Skontaktuj się z GotujTo."});
+}
+
 function requireText(value: string, field: string, maxLength: number) {
     const normalizedValue = value.trim();
 
@@ -422,6 +427,11 @@ async function withCurrentCommentAuthors<T extends CommentWithAuthor>(
         // During sign-out a stale token can briefly reach this public query.
     }
 
+    const blocked = currentUserId
+        ? await ctx.db.query("userBlocks").withIndex("by_blocker_blocked", index => index.eq("blockerId", currentUserId!)).collect()
+        : [];
+    const blockedIds = new Set(blocked.map(row => row.blockedId));
+    comments = comments.filter(comment => !blockedIds.has(comment.authorId));
     const authorIds = [...new Set(comments.map(comment => comment.authorId))];
     const profiles = await Promise.all(
         authorIds.map(async authorId => [
@@ -861,6 +871,104 @@ export const toggleFavoriteRecipe = mutation({
     },
 });
 
+export const getBlockedUsers = query({
+    args: {},
+    handler: async ctx => {
+        let user;
+        try { user = await authComponent.getAuthUser(ctx); } catch { return []; }
+        if (!user) return [];
+        const rows = await ctx.db.query("userBlocks").withIndex("by_blocker_blocked", index => index.eq("blockerId", user._id)).collect();
+        return rows.map(row => row.blockedId);
+    },
+});
+
+export const getBlockedUserProfiles = query({
+    args: {},
+    handler: async ctx => {
+        const user = await authComponent.getAuthUser(ctx);
+        if (!user) return [];
+        const blocks = await ctx.db.query("userBlocks").withIndex("by_blocker_blocked", index => index.eq("blockerId", user._id)).collect();
+        return await Promise.all(blocks.map(async block => {
+            const profile = await ctx.db.query("publicProfiles").withIndex("by_userId", index => index.eq("userId", block.blockedId)).unique();
+            return {userId: block.blockedId, name: profile?.name ?? "Niedostępny użytkownik"};
+        }));
+    },
+});
+
+export const setUserBlocked = mutation({
+    args: {userId: v.string(), blocked: v.boolean()},
+    handler: async (ctx, args) => {
+        const user = await requireUser(ctx);
+        if (user._id === args.userId) throw new ConvexError("Nie możesz zablokować własnego konta.");
+        const profile = await ctx.db.query("publicProfiles").withIndex("by_userId", index => index.eq("userId", args.userId)).unique();
+        if (args.blocked && !profile) throw new ConvexError("Nie znaleziono profilu użytkownika.");
+        const existing = await ctx.db.query("userBlocks").withIndex("by_blocker_blocked", index => index.eq("blockerId", user._id).eq("blockedId", args.userId)).unique();
+        if (args.blocked && !existing) await ctx.db.insert("userBlocks", {blockerId: user._id, blockedId: args.userId, createdAt: Date.now()});
+        if (!args.blocked && existing) await ctx.db.delete(existing._id);
+    },
+});
+
+export const reportCommunityContent = mutation({
+    args: {targetType: v.union(v.literal("user"), v.literal("recipe"), v.literal("blog")), targetId: v.string()},
+    handler: async (ctx, args) => {
+        const user = await requireUser(ctx);
+        const recent = await ctx.db.query("communityReports").withIndex("by_reporter_createdAt", index => index.eq("reporterId", user._id).gte("createdAt", Date.now() - 3600000)).take(11);
+        if (recent.some(row => row.targetType === args.targetType && row.targetId === args.targetId)) return false;
+        if (recent.length >= 10) throw new ConvexError("Osiągnięto limit zgłoszeń. Spróbuj później.");
+        if (args.targetType === "user") {
+            if (args.targetId === user._id) throw new ConvexError("Nie możesz zgłosić własnego konta.");
+            if (!await ctx.db.query("publicProfiles").withIndex("by_userId", index => index.eq("userId", args.targetId)).unique()) throw new ConvexError("Nie znaleziono profilu.");
+        } else if (args.targetType === "recipe") {
+            const id = ctx.db.normalizeId("recipes", args.targetId);
+            if (!id || !await ctx.db.get(id)) throw new ConvexError("Nie znaleziono przepisu.");
+        } else {
+            const id = ctx.db.normalizeId("blog", args.targetId);
+            const blog = id ? await ctx.db.get(id) : null;
+            if (!blog || !blog.active) throw new ConvexError("Nie znaleziono wpisu.");
+        }
+        await ctx.db.insert("communityReports", {reporterId: user._id, targetType: args.targetType, targetId: args.targetId, createdAt: Date.now()});
+        return true;
+    },
+});
+
+export const getCommunityReportsForAdmin = query({
+    args: {adminSecret: v.string()},
+    handler: async (ctx, args) => {
+        requireAdmin(args.adminSecret);
+        return await ctx.db.query("communityReports").withIndex("by_createdAt").order("desc").take(100);
+    },
+});
+
+export const setCommunityPublishingSuspended = mutation({
+    args: {adminSecret: v.string(), userId: v.string(), suspended: v.boolean()},
+    handler: async (ctx, args) => {
+        requireAdmin(args.adminSecret);
+        const profile = await ctx.db.query("publicProfiles").withIndex("by_userId", index => index.eq("userId", args.userId)).unique();
+        if (!profile) throw new ConvexError("Nie znaleziono użytkownika.");
+        const existing = await ctx.db.query("communitySuspensions").withIndex("by_userId", index => index.eq("userId", args.userId)).unique();
+        if (args.suspended && !existing) await ctx.db.insert("communitySuspensions", {userId: args.userId, createdAt: Date.now()});
+        if (!args.suspended && existing) await ctx.db.delete(existing._id);
+    },
+});
+
+export const setReportedBlogVisibility = mutation({
+    args: {adminSecret: v.string(), blogId: v.id("blog"), visible: v.boolean()},
+    handler: async (ctx, args) => {
+        requireAdmin(args.adminSecret);
+        const blog = await ctx.db.get(args.blogId);
+        if (blog) await ctx.db.patch(blog._id, {active: args.visible});
+    },
+});
+
+export const dismissCommunityReport = mutation({
+    args: {adminSecret: v.string(), reportId: v.id("communityReports")},
+    handler: async (ctx, args) => {
+        requireAdmin(args.adminSecret);
+        const report = await ctx.db.get(args.reportId);
+        if (report && !report.reviewedAt) await ctx.db.patch(report._id, {reviewedAt: Date.now()});
+    },
+});
+
 export const getRecipeComments = query({
     args: {
         recipeId: v.id("recipes"),
@@ -893,6 +1001,7 @@ export const addRecipeComment = mutation({
         }
 
         const content = requireText(args.content, "komentarz", MAX_COMMENT_LENGTH);
+        await requirePublishingAllowed(ctx, user._id);
         assertCommentIsAcceptable(content);
         await consumeCommentRateLimit(ctx, user._id);
         await upsertPublicProfile(ctx, user);
@@ -1138,6 +1247,7 @@ export const addBlogComment = mutation({
         }
 
         const content = requireText(args.content, "komentarz", MAX_COMMENT_LENGTH);
+        await requirePublishingAllowed(ctx, user._id);
         assertCommentIsAcceptable(content);
         await consumeCommentRateLimit(ctx, user._id);
         await upsertPublicProfile(ctx, user);
@@ -1380,7 +1490,7 @@ export const completeAccountDeletion = internalMutation({
         const deleteApprovedRecipes = deletionRequest !== null && deletionRequest.expiresAt > Date.now()
             ? deletionRequest.deleteApprovedRecipes
             : false;
-        const [fridgeProducts, favorites, comments, blogFavorites, blogComments, submissions, blogSubmissions, publicProfile, commentReportsByReporter, pendingVideos, pendingImages, pendingAvatars, commentRateLimit] = await Promise.all([
+        const [fridgeProducts, favorites, comments, blogFavorites, blogComments, submissions, blogSubmissions, publicProfile, commentReportsByReporter, pendingVideos, pendingImages, pendingAvatars, commentRateLimit, notificationPreferences, newsletterRecipients, pushSubscriptions, termsAcceptances, outgoingBlocks, incomingBlocks, communityReports, reportsAboutUser, communitySuspensions] = await Promise.all([
             ctx.db
                 .query("fridgeProducts")
                 .withIndex("by_user_createdAt", index => index.eq("userId", args.userId))
@@ -1433,6 +1543,15 @@ export const completeAccountDeletion = internalMutation({
                 .query("commentRateLimits")
                 .withIndex("by_userId", index => index.eq("userId", args.userId))
                 .unique(),
+            ctx.db.query("notificationPreferences").withIndex("by_userId", index => index.eq("userId", args.userId)).collect(),
+            ctx.db.query("newsletterRecipients").withIndex("by_userId", index => index.eq("userId", args.userId)).collect(),
+            ctx.db.query("pushSubscriptions").withIndex("by_userId", index => index.eq("userId", args.userId)).collect(),
+            ctx.db.query("termsAcceptances").withIndex("by_userId", index => index.eq("userId", args.userId)).collect(),
+            ctx.db.query("userBlocks").withIndex("by_blocker_blocked", index => index.eq("blockerId", args.userId)).collect(),
+            ctx.db.query("userBlocks").withIndex("by_blocked", index => index.eq("blockedId", args.userId)).collect(),
+            ctx.db.query("communityReports").withIndex("by_reporter_createdAt", index => index.eq("reporterId", args.userId)).collect(),
+            ctx.db.query("communityReports").withIndex("by_target", index => index.eq("targetType", "user").eq("targetId", args.userId)).collect(),
+            ctx.db.query("communitySuspensions").withIndex("by_userId", index => index.eq("userId", args.userId)).collect(),
         ]);
         const approvedRecipeIds = [...new Set(
             submissions.flatMap(submission =>
@@ -1601,6 +1720,13 @@ export const completeAccountDeletion = internalMutation({
         });
 
         await Promise.all([
+            ...[...new Map([...outgoingBlocks, ...incomingBlocks].map(entry => [entry._id, entry])).values()].map(entry => ctx.db.delete(entry._id)),
+            ...[...new Map([...communityReports, ...reportsAboutUser].map(entry => [entry._id, entry])).values()].map(entry => ctx.db.delete(entry._id)),
+            ...communitySuspensions.map(entry => ctx.db.delete(entry._id)),
+            ...notificationPreferences.map(entry => ctx.db.delete(entry._id)),
+            ...newsletterRecipients.map(entry => ctx.db.delete(entry._id)),
+            ...pushSubscriptions.map(entry => ctx.db.delete(entry._id)),
+            ...termsAcceptances.map(entry => ctx.db.delete(entry._id)),
             ...fridgeProducts.map(entry => ctx.db.delete(entry._id)),
             ...favoritesToDelete.map(favorite => ctx.db.delete(favorite._id)),
             ...commentsToDelete.map(comment => ctx.db.delete(comment._id)),
@@ -1828,6 +1954,7 @@ export const createRecipeSubmission = mutation({
     },
     handler: async (ctx, args) => {
         const user = await requireUser(ctx);
+        await requirePublishingAllowed(ctx, user._id);
         await upsertPublicProfile(ctx, user);
         const pendingSubmissions = await ctx.db
             .query("recipeSubmissions")
@@ -2015,6 +2142,7 @@ export const createBlogSubmission = mutation({
     },
     handler: async (ctx, args) => {
         const user = await requireUser(ctx);
+        await requirePublishingAllowed(ctx, user._id);
         await upsertPublicProfile(ctx, user);
         const title = requireText(args.title, "tytul", 160);
         const description = requireText(args.description, "tresc wpisu", 20_000);
