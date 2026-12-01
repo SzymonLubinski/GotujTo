@@ -15,7 +15,7 @@
       "adaptiveIcon": {
         "backgroundColor": "#FFFFFF",
         "foregroundImage": "./assets/images/brand/gotujto-android-foreground.png",
-        "monochromeImage": "./assets/images/brand/gotujto-android-foreground.png"
+        "monochromeImage": "./assets/images/brand/gotujto-android-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
       "package": "com.gotujto.app",
@@ -34,7 +34,7 @@
         "expo-splash-screen",
         {
           "backgroundColor": "#000000",
-          "image": "./assets/images/splash-icon.png",
+          "image": "./assets/images/brand/gotujto-mark.png",
           "imageWidth": 76
         }
       ],
