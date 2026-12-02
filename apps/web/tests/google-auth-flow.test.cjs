@@ -1,8 +1,10 @@
 const assert = require("node:assert/strict");
 const {randomBytes} = require("node:crypto");
 const fs = require("node:fs");
+const {createRequire} = require("node:module");
 const path = require("node:path");
 const test = require("node:test");
+const {pathToFileURL} = require("node:url");
 const ts = require("typescript");
 const next = require("next/server");
 
@@ -19,15 +21,60 @@ function loadTypeScript(relativePath, imports) {
     return exports;
 }
 
+test("verification cleanup converts only the unsupported id inequality", async () => {
+    const {withConvexVerificationCompatibility} = loadTypeScript("../../packages/convex/authAdapterCompatibility.ts", {});
+    let received;
+    const factory = () => ({deleteMany: async args => { received = args; return 0; }});
+    const adapter = withConvexVerificationCompatibility(factory)({});
+    const args = {model: "verification", where: [
+        {field: "identifier", operator: "eq", value: "example"},
+        {field: "id", operator: "ne", value: "example-id"},
+        {field: "createdAt", operator: "lte", value: 123},
+    ]};
+    await adapter.deleteMany(args);
+    assert.deepEqual(received.where[1], {field: "id", operator: "not_in", value: ["example-id"]});
+    assert.deepEqual(received.where[0], args.where[0]);
+    assert.deepEqual(received.where[2], args.where[2]);
+    assert.equal(args.where[1].operator, "ne");
+
+    const otherModel = {...args, model: "user"};
+    await adapter.deleteMany(otherModel);
+    assert.deepEqual(received, otherModel);
+});
+
 test("Google session is exchanged only for the browser that started login", async () => {
-    const {betterAuth} = await import("better-auth");
-    const {memoryAdapter} = await import("better-auth/adapters/memory");
-    const {crossDomain} = await import("@convex-dev/better-auth/plugins");
+    // The backend and web use different package versions; exercise the backend ones.
+    const backendRequire = createRequire(path.join(__dirname, "../../../packages/convex/package.json"));
+    const backendImport = name => import(pathToFileURL(backendRequire.resolve(name)).href);
+    const {betterAuth} = await backendImport("better-auth");
+    const {memoryAdapter} = await backendImport("better-auth/adapters/memory");
+    const {crossDomain} = await backendImport("@convex-dev/better-auth/plugins");
     const db = {user: [], account: [], session: [], verification: []};
+    const {withConvexVerificationCompatibility} = loadTypeScript("../../packages/convex/authAdapterCompatibility.ts", {});
+    const memoryFactory = memoryAdapter(db);
+    let compatibleFilters = 0;
+    const convexLikeFactory = options => {
+        const adapter = memoryFactory(options);
+        // The Convex adapter uses an as-is transaction on the same adapter object.
+        adapter.transaction = callback => callback(adapter);
+        const originalDeleteMany = adapter.deleteMany.bind(adapter);
+        adapter.deleteMany = args => {
+            if (args.model === "verification") {
+                for (const clause of args.where) {
+                    if (clause.field === "id" && clause.operator === "ne") {
+                        throw new Error("Convex does not support ne on _id");
+                    }
+                    if (clause.field === "id" && clause.operator === "not_in") compatibleFilters++;
+                }
+            }
+            return originalDeleteMany(args);
+        };
+        return adapter;
+    };
     const auth = betterAuth({
         baseURL: "http://convex.test",
         secret: randomBytes(32).toString("hex"),
-        database: memoryAdapter(db),
+        database: withConvexVerificationCompatibility(convexLikeFactory),
         trustedOrigins: ["http://web.test"],
         socialProviders: {google: {
             clientId: "example-client",
@@ -41,7 +88,7 @@ test("Google session is exchanged only for the browser that started login", asyn
     provider.validateAuthorizationCode = async () => ({accessToken: "example"});
     provider.getUserInfo = async () => ({
         user: {id: "example", name: "Example", email: "example@example.test", emailVerified: true},
-        data: {},
+        data: {sub: "example"},
     });
 
     const flowLib = loadTypeScript("lib/google-auth-flow.ts", {});
@@ -93,6 +140,7 @@ test("Google session is exchanged only for the browser that started login", asyn
     }));
     assert.ok((await session.json()).user);
     assert.equal(db.verification.length, 0);
+    assert.ok(compatibleFilters > 0);
 
     const replay = await callback.GET(new next.NextRequest(redirect, {headers: {cookie: flowCookie}}));
     assert.equal(new URL(replay.headers.get("location")).pathname, "/login");

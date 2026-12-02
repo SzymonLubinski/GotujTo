@@ -10,6 +10,7 @@ import type {DataModel} from "./_generated/dataModel";
 import {TERMS_VERSION} from "../shared/data/legal";
 import {query} from "./_generated/server";
 import authConfig from "./auth.config";
+import {withConvexVerificationCompatibility} from "./authAdapterCompatibility";
 
 const googleClientId = process.env.GOOGLE_CLIENT_ID;
 const googleClientSecret = process.env.GOOGLE_CLIENT_SECRET;
@@ -115,7 +116,7 @@ export const createAuthOptions = (ctx: GenericCtx<DataModel>) =>
             "mobile://*",
         ],
         secret: process.env.BETTER_AUTH_SECRET,
-        database: authComponent.adapter(ctx),
+        database: withConvexVerificationCompatibility(authComponent.adapter(ctx)),
         rateLimit: {
             enabled: true,
             storage: "database",
