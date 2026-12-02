@@ -15,6 +15,7 @@ type AuthMode = "login" | "register";
 
 type AuthFormProps = {
     mode: AuthMode;
+    initialError?: string;
 };
 
 function getErrorMessage(error: unknown) {
@@ -42,12 +43,12 @@ function hasErrorCode(error: unknown, code: string) {
     return typeof error === "object" && error !== null && "code" in error && error.code === code;
 }
 
-export function AuthForm({mode}: AuthFormProps) {
+export function AuthForm({mode, initialError}: AuthFormProps) {
     const router = useRouter();
     const {data: session, isPending: isSessionPending} = authClient.useSession();
     const isRegistering = mode === "register";
     const [isPending, setIsPending] = useState(false);
-    const [error, setError] = useState<string | null>(null);
+    const [error, setError] = useState<string | null>(initialError ?? null);
     const [notice, setNotice] = useState<string | null>(null);
     const [hasAcceptedTerms, setHasAcceptedTerms] = useState(false);
     const [termsError, setTermsError] = useState<string | null>(null);
@@ -131,9 +132,15 @@ export function AuthForm({mode}: AuthFormProps) {
         setIsPending(true);
 
         try {
+            const intentResponse = await fetch("/api/google-auth/intent", {method: "POST"});
+            if (!intentResponse.ok) {
+                throw new Error("Nie udało się rozpocząć logowania przez Google. Spróbuj ponownie.");
+            }
+            const {flow} = await intentResponse.json() as {flow: string};
+
             const result = await authClient.signIn.social({
                 provider: "google",
-                callbackURL: "/profile",
+                callbackURL: `/auth/google/callback?flow=${encodeURIComponent(flow)}`,
                 additionalData: {gotujtoTermsVersion: TERMS_VERSION},
             });
 
