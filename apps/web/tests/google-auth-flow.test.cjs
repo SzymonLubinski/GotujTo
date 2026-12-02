@@ -24,7 +24,10 @@ function loadTypeScript(relativePath, imports) {
 test("verification cleanup converts only the unsupported id inequality", async () => {
     const {withConvexVerificationCompatibility} = loadTypeScript("../../packages/convex/authAdapterCompatibility.ts", {});
     let received;
-    const factory = () => ({deleteMany: async args => { received = args; return 0; }});
+    const factory = () => ({
+        findMany: async () => [{id: "example-id"}, {id: "older-id"}],
+        deleteMany: async args => { received = args; return 0; },
+    });
     const adapter = withConvexVerificationCompatibility(factory)({});
     const args = {model: "verification", where: [
         {field: "identifier", operator: "eq", value: "example"},
@@ -35,11 +38,70 @@ test("verification cleanup converts only the unsupported id inequality", async (
     assert.deepEqual(received.where[1], {field: "id", operator: "not_in", value: ["example-id"]});
     assert.deepEqual(received.where[0], args.where[0]);
     assert.deepEqual(received.where[2], args.where[2]);
+    assert.deepEqual(received.where[3], {field: "id", operator: "eq", value: "older-id"});
     assert.equal(args.where[1].operator, "ne");
 
     const otherModel = {...args, model: "user"};
     await adapter.deleteMany(otherModel);
     assert.deepEqual(received, otherModel);
+});
+
+test("Convex adapter cleans older verification rows without an unsupported date range", async () => {
+    const backendRequire = createRequire(path.join(__dirname, "../../../packages/convex/package.json"));
+    const clientDir = path.dirname(backendRequire.resolve("@convex-dev/better-auth"));
+    const adapterModule = path.join(clientDir, "adapter.js");
+    const {convexAdapter} = await import(pathToFileURL(adapterModule).href);
+    const {paginate} = await import(pathToFileURL(path.join(clientDir, "adapter-utils.js")).href);
+    const {default: schema} = await import(pathToFileURL(path.join(clientDir, "../component/schema.js")).href);
+    const {withConvexVerificationCompatibility} = loadTypeScript("../../packages/convex/authAdapterCompatibility.ts", {});
+    const docs = Array.from({length: 250}, (_, i) => ({
+        _id: `old-${i}`, identifier: "same", value: "example", createdAt: 500, updatedAt: 500, expiresAt: 2000,
+    }));
+    docs.push(
+        {_id: "current", identifier: "same", value: "example", createdAt: 1000, updatedAt: 1000, expiresAt: 2000},
+        {_id: "newer", identifier: "same", value: "example", createdAt: 1500, updatedAt: 1500, expiresAt: 2000},
+        {_id: "other", identifier: "other", value: "example", createdAt: 500, updatedAt: 500, expiresAt: 2000},
+    );
+    const matches = (doc, where) => where.every(clause => {
+        if (!clause.operator || clause.operator === "eq") return doc[clause.field] === clause.value;
+        if (clause.operator === "not_in") return !clause.value.includes(doc[clause.field]);
+        if (clause.operator === "lte") return doc[clause.field] <= clause.value;
+        throw new Error("Unexpected test filter");
+    });
+    const ctx = {
+        runQuery: async (_fn, args) => {
+            const matching = docs.filter(doc => matches(doc, args.where));
+            const start = Number(args.paginationOpts.cursor ?? 0);
+            const end = Math.min(start + args.paginationOpts.numItems, matching.length);
+            return {page: matching.slice(start, end), isDone: end === matching.length, continueCursor: String(end)};
+        },
+        runMutation: async (_fn, args) => {
+            const where = args.input.where;
+            if (where.some(clause => clause.field === "_id" && clause.operator === "ne")) {
+                throw new Error("Convex rejects ne on _id");
+            }
+            if (where.some(clause => clause.field === "createdAt" && clause.operator === "lte")
+                && !where.some(clause => clause.field === "_id" && clause.operator === "eq")) {
+                throw new Error("Convex cannot apply createdAt range to the identifier index");
+            }
+            const db = {
+                normalizeId: (_table, id) => id,
+                get: async (_table, id) => docs.find(doc => doc._id === id) ?? null,
+            };
+            const result = await paginate({db}, schema, {}, {...args.input, paginationOpts: args.paginationOpts});
+            for (const doc of result.page) docs.splice(docs.findIndex(item => item._id === doc._id), 1);
+            return {count: result.page.length, isDone: result.isDone, continueCursor: result.continueCursor};
+        },
+    };
+    const api = {adapter: {findMany: "findMany", deleteMany: "deleteMany"}};
+    const adapter = withConvexVerificationCompatibility(convexAdapter(ctx, api))({});
+    const deleted = await adapter.deleteMany({model: "verification", where: [
+        {field: "identifier", operator: "eq", value: "same"},
+        {field: "id", operator: "ne", value: "current"},
+        {field: "createdAt", operator: "lte", value: new Date(1000)},
+    ]});
+    assert.equal(deleted, 250);
+    assert.deepEqual(docs.map(doc => doc._id).sort(), ["current", "newer", "other"]);
 });
 
 test("Google session is exchanged only for the browser that started login", async () => {
@@ -126,6 +188,11 @@ test("Google session is exchanged only for the browser that started login", asyn
         "http://convex.test/api/auth/callback/google?code=example&state=" + encodeURIComponent(state),
     ));
     const redirect = googleResponse.headers.get("location");
+    db.verification.push({
+        ...db.verification[0],
+        id: "older-verification",
+        createdAt: new Date(db.verification[0].createdAt.getTime() - 1000),
+    });
 
     const wrongBrowser = await callback.GET(new next.NextRequest(redirect));
     assert.equal(new URL(wrongBrowser.headers.get("location")).pathname, "/login");
