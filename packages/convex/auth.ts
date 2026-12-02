@@ -2,11 +2,12 @@ import {createClient, type GenericCtx} from "@convex-dev/better-auth";
 import {convex, crossDomain} from "@convex-dev/better-auth/plugins";
 import {requireRunMutationCtx} from "@convex-dev/better-auth/utils";
 import {betterAuth, type BetterAuthOptions} from "better-auth/minimal";
-import {createAuthMiddleware} from "better-auth/api";
+import {createAuthMiddleware, getOAuthState} from "better-auth/api";
 import {expo} from "@better-auth/expo";
 
 import {components, internal} from "./_generated/api";
 import type {DataModel} from "./_generated/dataModel";
+import {TERMS_VERSION} from "../shared/data/legal";
 import {query} from "./_generated/server";
 import authConfig from "./auth.config";
 
@@ -139,6 +140,24 @@ export const createAuthOptions = (ctx: GenericCtx<DataModel>) =>
                 },
             },
         },
+        databaseHooks: {
+            user: {
+                create: {
+                    after: async (user, context) => {
+                        if (context?.path !== "/sign-up/email") return;
+
+                        const body = context.body as {gotujtoTermsVersion?: unknown} | undefined;
+                        if (body?.gotujtoTermsVersion !== TERMS_VERSION) return;
+
+                        await requireRunMutationCtx(ctx).runMutation(internal.legal.recordAuthAcceptance, {
+                            userId: user.id,
+                            termsVersion: TERMS_VERSION,
+                            acceptanceMethod: "email_checkbox",
+                        });
+                    },
+                },
+            },
+        },
         emailAndPassword: {
             enabled: true,
             maxPasswordLength: 128,
@@ -202,6 +221,39 @@ export const createAuthOptions = (ctx: GenericCtx<DataModel>) =>
             ...(process.env.SITE_URL
                 ? [crossDomain({siteUrl: process.env.SITE_URL})]
                 : []),
+            {
+                id: "gotujto-google-terms",
+                hooks: {
+                    after: [{
+                        matcher: context => context.path === "/sign-in/social" || (context.path?.startsWith("/callback") ?? false),
+                        handler: createAuthMiddleware(async context => {
+                            const newSession = context.context.newSession;
+                            if (!newSession) return;
+
+                            const body = context.body as {
+                                provider?: unknown;
+                                idToken?: unknown;
+                                additionalData?: {gotujtoTermsVersion?: unknown};
+                            } | undefined;
+                            let termsVersion: unknown;
+
+                            if (context.path === "/sign-in/social" && body?.provider === "google" && body.idToken) {
+                                termsVersion = body.additionalData?.gotujtoTermsVersion;
+                            } else if (context.path?.startsWith("/callback") && context.params?.id === "google") {
+                                termsVersion = (await getOAuthState())?.gotujtoTermsVersion;
+                            }
+
+                            if (termsVersion !== TERMS_VERSION) return;
+
+                            await requireRunMutationCtx(ctx).runMutation(internal.legal.recordAuthAcceptance, {
+                                userId: newSession.user.id,
+                                termsVersion: TERMS_VERSION,
+                                acceptanceMethod: "google_continue",
+                            });
+                        }),
+                    }],
+                },
+            },
             // Tymczasowa diagnostyka OAuth dla APK. Loguje wyłącznie booleany,
             // bez tokenów, adresów e-mail, ciasteczek ani adresów URL.
             {

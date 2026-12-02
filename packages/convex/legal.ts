@@ -1,7 +1,32 @@
 import {ConvexError, v} from "convex/values";
-import {mutation, query} from "./_generated/server";
+import {internalMutation, mutation, query} from "./_generated/server";
 import {authComponent} from "./auth";
 import {TERMS_VERSION} from "../shared/data/legal";
+
+// Wywoływane wyłącznie przez Better Auth, nigdy bezpośrednio z klienta.
+export const recordAuthAcceptance = internalMutation({
+    args: {
+        userId: v.string(),
+        termsVersion: v.string(),
+        acceptanceMethod: v.union(v.literal("email_checkbox"), v.literal("google_continue")),
+    },
+    handler: async (ctx, {userId, termsVersion, acceptanceMethod}) => {
+        if (termsVersion !== TERMS_VERSION) return;
+
+        const acceptances = await ctx.db
+            .query("termsAcceptances")
+            .withIndex("by_userId", index => index.eq("userId", userId))
+            .collect();
+        if (acceptances.some(acceptance => acceptance.termsVersion === termsVersion)) return;
+
+        await ctx.db.insert("termsAcceptances", {
+            userId,
+            termsVersion,
+            acceptedAt: Date.now(),
+            acceptanceMethod,
+        });
+    },
+});
 
 export const recordTermsAcceptance = mutation({
     args: {
@@ -38,6 +63,7 @@ export const recordTermsAcceptance = mutation({
             userId: user._id,
             termsVersion: TERMS_VERSION,
             acceptedAt: Date.now(),
+            acceptanceMethod: "explicit_checkbox" as const,
         };
 
         if (existing) {

@@ -11,6 +11,7 @@ import {getPublicSiteUrl} from "@/lib/siteUrl";
 import {AuthDiagnosticsPanel} from "@/components/Auth/AuthDiagnosticsPanel";
 import {recordAuthDiagnostic} from "@/lib/authDiagnostics";
 import {getNativeGoogleIdToken} from "@/lib/nativeGoogleSignIn";
+import {TERMS_VERSION} from "@gotujto/shared/data/legal";
 
 type AuthMode = "login" | "register";
 
@@ -124,7 +125,8 @@ export default function AuthForm({mode}: AuthFormProps) {
                     email: normalizedEmail,
                     name: name.trim(),
                     password,
-                    callbackURL: "/accept-terms?next=/profile",
+                    callbackURL: "/profile",
+                    ...{gotujtoTermsVersion: TERMS_VERSION},
                 });
 
                 if (result.error) {
@@ -191,11 +193,6 @@ export default function AuthForm({mode}: AuthFormProps) {
         setError(null);
         setNotice(null);
 
-        if (isRegistering && !hasAcceptedTerms) {
-            setTermsError("Aby utworzyc konto, zaakceptuj Regulamin i Polityke prywatnosci.");
-            return;
-        }
-
         setTermsError(null);
         setIsPending(true);
 
@@ -204,11 +201,12 @@ export default function AuthForm({mode}: AuthFormProps) {
 
             await recordAuthDiagnostic("Przed logowaniem Google", getCookieState(cookieBeforeSignIn));
 
-            const callbackURL = "/accept-terms?next=/profile";
+            const callbackURL = "/profile";
             const result = Platform.OS === "web"
                 ? await authClient.signIn.social({
                     provider: "google",
                     callbackURL,
+                    additionalData: {gotujtoTermsVersion: TERMS_VERSION},
                 })
                 : await (async () => {
                     const idToken = await getNativeGoogleIdToken();
@@ -224,6 +222,7 @@ export default function AuthForm({mode}: AuthFormProps) {
                         provider: "google",
                         idToken: {token: idToken},
                         callbackURL,
+                        additionalData: {gotujtoTermsVersion: TERMS_VERSION},
                     });
                 })();
 
@@ -326,7 +325,7 @@ export default function AuthForm({mode}: AuthFormProps) {
                             {hasAcceptedTerms && <Text className="text-xs font-black text-black">✓</Text>}
                         </View>
                         <Text className="flex-1 text-sm leading-5 text-white/70">
-                            Akceptuję <Text onPress={() => void openLegalPage("/regulamin")} className="font-semibold text-lime-300">Regulamin</Text> oraz <Text onPress={() => void openLegalPage("/polityka-prywatnosci")} className="font-semibold text-lime-300">Politykę prywatności</Text>.
+                            Rejestrując się e-mailem, akceptuję <Text onPress={() => void openLegalPage("/regulamin")} className="font-semibold text-lime-300">Regulamin</Text> oraz <Text onPress={() => void openLegalPage("/polityka-prywatnosci")} className="font-semibold text-lime-300">Politykę prywatności</Text>.
                         </Text>
                     </Pressable>
                 )}
@@ -381,6 +380,10 @@ export default function AuthForm({mode}: AuthFormProps) {
                     <Globe2 size={19} color="#111827" />
                     <Text className="font-bold text-neutral-950">Kontynuuj przez Google</Text>
                 </Pressable>
+
+                <Text className="mt-3 text-center text-xs leading-5 text-white/60">
+                    Kontynuując przez Google, akceptujesz <Text onPress={() => void openLegalPage("/regulamin")} className="font-semibold text-lime-300">Regulamin GotujTo</Text>. Informacje o przetwarzaniu danych znajdziesz w <Text onPress={() => void openLegalPage("/polityka-prywatnosci")} className="font-semibold text-lime-300">Polityce prywatności</Text>.
+                </Text>
 
                 <View className="mt-7 flex-row justify-center gap-1">
                     <Text className="text-sm text-white/60">{isRegistering ? "Masz już konto?" : "Nie masz jeszcze konta?"}</Text>

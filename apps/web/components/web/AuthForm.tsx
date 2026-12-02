@@ -9,6 +9,7 @@ import {authClient} from "@/lib/auth-client";
 import {Button} from "@/components/ui/button";
 import {Input} from "@/components/ui/input";
 import {Label} from "@/components/ui/label";
+import {TERMS_VERSION} from "@gotujto/shared/data/legal";
 
 type AuthMode = "login" | "register";
 
@@ -83,6 +84,7 @@ export function AuthForm({mode}: AuthFormProps) {
                     name,
                     password,
                     callbackURL: "/profile",
+                    ...{gotujtoTermsVersion: TERMS_VERSION},
                 });
 
                 if (result.error) {
@@ -126,17 +128,13 @@ export function AuthForm({mode}: AuthFormProps) {
         setNotice(null);
         setTermsError(null);
 
-        if (isRegistering && !hasAcceptedTerms) {
-            setTermsError("Aby utworzyc konto, zaakceptuj Regulamin i Polityke prywatnosci.");
-            return;
-        }
-
         setIsPending(true);
 
         try {
             const result = await authClient.signIn.social({
                 provider: "google",
-                callbackURL: "/accept-terms?next=/profile",
+                callbackURL: "/profile",
+                additionalData: {gotujtoTermsVersion: TERMS_VERSION},
             });
 
             if (result.error) {
@@ -222,7 +220,7 @@ export function AuthForm({mode}: AuthFormProps) {
                                 type="checkbox"
                             />
                             <span>
-                                Akceptuje <Link className="text-lime-300 underline underline-offset-4 hover:text-lime-200" href="/regulamin" target="_blank">Regulamin</Link> oraz <Link className="text-lime-300 underline underline-offset-4 hover:text-lime-200" href="/polityka-prywatnosci" target="_blank">Polityke prywatnosci</Link>.
+                                Rejestrując się e-mailem, akceptuję <Link className="text-lime-300 underline underline-offset-4 hover:text-lime-200" href="/regulamin" target="_blank">Regulamin</Link> oraz <Link className="text-lime-300 underline underline-offset-4 hover:text-lime-200" href="/polityka-prywatnosci" target="_blank">Politykę prywatności</Link>.
                             </span>
                         </label>
                         {termsError && <p role="alert" className="rounded-xl border border-red-400/30 bg-red-950/30 px-3 py-2 text-sm text-red-200">{termsError}</p>}
@@ -255,6 +253,10 @@ export function AuthForm({mode}: AuthFormProps) {
             <Button className="h-11 w-full rounded-full border-white/20 bg-white text-black hover:bg-zinc-200" disabled={isPending} onClick={handleGoogleSignIn} type="button" variant="outline">
                 Kontynuuj przez Google
             </Button>
+
+            <p className="mt-3 text-center text-xs leading-5 text-zinc-400">
+                Kontynuując przez Google, akceptujesz <Link className="font-semibold text-lime-300 underline underline-offset-4" href="/regulamin" target="_blank">Regulamin GotujTo</Link>. Informacje o przetwarzaniu danych znajdziesz w <Link className="font-semibold text-lime-300 underline underline-offset-4" href="/polityka-prywatnosci" target="_blank">Polityce prywatności</Link>.
+            </p>
 
             <p className="mt-6 text-center text-sm text-zinc-400">
                 {isRegistering ? "Masz już konto?" : "Nie masz jeszcze konta?"}{" "}

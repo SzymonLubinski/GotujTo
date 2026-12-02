@@ -111,6 +111,11 @@ export default defineSchema({
         userId: v.string(),
         termsVersion: v.string(),
         acceptedAt: v.number(),
+        acceptanceMethod: v.optional(v.union(
+            v.literal("email_checkbox"),
+            v.literal("google_continue"),
+            v.literal("explicit_checkbox"),
+        )),
     }).index("by_userId", ["userId"]),
 
     notificationPreferences: defineTable({
