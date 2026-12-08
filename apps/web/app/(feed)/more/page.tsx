@@ -3,9 +3,9 @@ import {ContactFormSheet} from "@/components/web/contact/ContactFormSheet";
 
 const LINKS = {
     instagram:
-        "https://www.instagram.com/twoje-konto",
+        "https://www.instagram.com/gotujto/",
     facebook:
-        "https://www.facebook.com/twoje-konto",
+        "https://www.facebook.com/gotujtocom/",
 };
 
 export default function MorePage() {
