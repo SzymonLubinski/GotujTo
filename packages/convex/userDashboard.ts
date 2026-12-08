@@ -501,11 +501,12 @@ async function deletePublicRecipe(ctx: MutationCtx, recipeId: Id<"recipes">) {
         return;
     }
 
-    const [ingredients, steps, favorites, comments] = await Promise.all([
+    const [ingredients, steps, favorites, comments, reports] = await Promise.all([
         ctx.db.query("ingredients").withIndex("by_recipeId", index => index.eq("recipeId", recipeId)).collect(),
         ctx.db.query("steps").withIndex("by_recipeId", index => index.eq("recipeId", recipeId)).collect(),
         ctx.db.query("favoriteRecipes").withIndex("by_recipeId", index => index.eq("recipeId", recipeId)).collect(),
         ctx.db.query("comments").withIndex("by_recipe_createdAt", index => index.eq("recipeId", recipeId)).collect(),
+        ctx.db.query("communityReports").withIndex("by_target", index => index.eq("targetType", "recipe").eq("targetId", recipeId)).collect(),
     ]);
 
     const commentReports = await Promise.all(
@@ -523,6 +524,7 @@ async function deletePublicRecipe(ctx: MutationCtx, recipeId: Id<"recipes">) {
         ...favorites.map(favorite => ctx.db.delete(favorite._id)),
         ...comments.map(comment => ctx.db.delete(comment._id)),
         ...commentReports.flat().map(report => ctx.db.delete(report._id)),
+        ...reports.map(report => ctx.db.delete(report._id)),
         ...recipe.images.map(imageId => ctx.storage.delete(imageId)),
     ]);
 
@@ -536,6 +538,28 @@ async function deletePublicRecipe(ctx: MutationCtx, recipeId: Id<"recipes">) {
             urls: [`https://gotujto.com/recipe/${recipeId}`],
         },
     );
+}
+
+async function deletePublicBlog(ctx: MutationCtx, blogId: Id<"blog">) {
+    const blog = await ctx.db.get(blogId);
+    if (!blog) return;
+    const [favorites, comments, reports] = await Promise.all([
+        ctx.db.query("blogFavorites").withIndex("by_blogId", index => index.eq("blogId", blogId)).collect(),
+        ctx.db.query("blogComments").withIndex("by_blog_createdAt", index => index.eq("blogId", blogId)).collect(),
+        ctx.db.query("communityReports").withIndex("by_target", index => index.eq("targetType", "blog").eq("targetId", blogId)).collect(),
+    ]);
+    const commentReports = await Promise.all(comments.map(comment => ctx.db.query("commentReports")
+        .withIndex("by_target", index => index.eq("targetType", "blog").eq("commentId", comment._id)).collect()));
+    await Promise.all([
+        ...favorites.map(item => ctx.db.delete(item._id)),
+        ...comments.map(item => ctx.db.delete(item._id)),
+        ...reports.map(item => ctx.db.delete(item._id)),
+        ...commentReports.flat().map(item => ctx.db.delete(item._id)),
+        ...blog.images.map(id => ctx.storage.delete(id)),
+    ]);
+    await enqueueVideoCleanup(ctx, blog.videoKey);
+    await ctx.db.delete(blogId);
+    await ctx.scheduler.runAfter(0, internal.indexNow.submitUrls, {urls: [`https://gotujto.com/blog/${blogId}`]});
 }
 
 const submissionIngredientV = v.object({
@@ -2096,22 +2120,20 @@ export const deleteRecipeSubmission = mutation({
             });
         }
 
-        if (submission.status !== "pending") {
-            throw new ConvexError({
-                code: "SUBMISSION_NOT_EDITABLE",
-                message: "Mozesz usunac tylko oczekujace zgloszenie.",
-            });
+        const recipe = submission.reviewedRecipeId ? await ctx.db.get(submission.reviewedRecipeId) : null;
+        if (recipe && recipe.authorUserId !== user._id) {
+            throw new ConvexError({code: "SUBMISSION_FORBIDDEN", message: "Nie możesz usunąć tego przepisu."});
         }
-
-        if (submission.recipeData) {
-            await Promise.all(
-                submission.recipeData.images.map(imageId => ctx.storage.delete(imageId)),
-            );
-        }
+        if (recipe) await deletePublicRecipe(ctx, recipe._id);
+        const publicImages = new Set(recipe?.images ?? []);
+        await Promise.all((submission.recipeData?.images ?? [])
+            .filter(imageId => !publicImages.has(imageId))
+            .map(imageId => ctx.storage.delete(imageId)));
+        await enqueueVideoCleanup(ctx, submission.recipeData?.videoKey);
 
         await ctx.db.delete(submission._id);
 
-        return {videoKey: submission.recipeData?.videoKey ?? null};
+        return {videoKey: null};
     },
 });
 
@@ -2188,17 +2210,17 @@ export const deleteBlogSubmission = mutation({
             });
         }
 
-        if (submission.status !== "pending") {
-            throw new ConvexError({
-                code: "SUBMISSION_NOT_EDITABLE",
-                message: "Mozesz usunac tylko oczekujacy wpis.",
-            });
+        const blog = submission.reviewedBlogId ? await ctx.db.get(submission.reviewedBlogId) : null;
+        if (blog && blog.authorUserId !== user._id) {
+            throw new ConvexError({code: "SUBMISSION_FORBIDDEN", message: "Nie możesz usunąć tego wpisu."});
         }
-
-        await Promise.all(submission.images.map(imageId => ctx.storage.delete(imageId)));
+        if (blog) await deletePublicBlog(ctx, blog._id);
+        const publicImages = new Set(blog?.images ?? []);
+        await Promise.all(submission.images.filter(imageId => !publicImages.has(imageId)).map(imageId => ctx.storage.delete(imageId)));
+        await enqueueVideoCleanup(ctx, submission.videoKey);
         await ctx.db.delete(submission._id);
 
-        return {videoKey: submission.videoKey ?? null};
+        return {videoKey: null};
     },
 });
 

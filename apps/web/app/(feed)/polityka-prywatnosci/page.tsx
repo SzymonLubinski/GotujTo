@@ -124,7 +124,7 @@ export default function PrivacyPolicyPage() {
                         </Section>
 
                         <Section title="11. Usunięcie konta">
-                            <p>Konto można usunąć w ustawieniach profilu w aplikacji lub na stronie. Szczegóły, w tym informacje o danych usuwanych i pozostawionych po usunięciu konta, znajdują się na <Link href="/usun-konto" className="text-lime-300 underline underline-offset-4">stronie usuwania konta</Link>.</p>
+                            <p>Konto można usunąć na <Link href="/usun-konto" className="text-lime-300 underline underline-offset-4">stronie usuwania konta</Link>, do której prowadzi link w ustawieniach profilu. Znajdziesz tam również informacje o danych usuwanych i pozostawionych po usunięciu konta.</p>
                         </Section>
 
                         <Section title="12. Zmiany polityki">

@@ -10,6 +10,7 @@ import {Button} from "@/components/ui/button";
 import {Input} from "@/components/ui/input";
 import {Label} from "@/components/ui/label";
 import {TERMS_VERSION} from "@gotujto/shared/data/legal";
+import {getAuthErrorMessage} from "@gotujto/shared/data/auth-errors";
 
 type AuthMode = "login" | "register";
 
@@ -17,27 +18,6 @@ type AuthFormProps = {
     mode: AuthMode;
     initialError?: string;
 };
-
-function getErrorMessage(error: unknown) {
-    if (
-        typeof error === "object" &&
-        error !== null &&
-        "status" in error &&
-        error.status === 429
-    ) {
-        return "Zbyt wiele prob. Sprobuj ponownie pozniej.";
-    }
-
-    if (typeof error === "object" && error !== null && "message" in error) {
-        const {message} = error as {message?: unknown};
-
-        if (typeof message === "string" && message.length > 0) {
-            return message;
-        }
-    }
-
-    return "Nie udało się wykonać tej operacji. Spróbuj ponownie.";
-}
 
 function hasErrorCode(error: unknown, code: string) {
     return typeof error === "object" && error !== null && "code" in error && error.code === code;
@@ -72,7 +52,7 @@ export function AuthForm({mode, initialError}: AuthFormProps) {
         const name = String(formData.get("name") ?? "").trim();
 
         if (isRegistering && !hasAcceptedTerms) {
-            setTermsError("Aby utworzyc konto, zaakceptuj Regulamin i Polityke prywatnosci.");
+            setTermsError("Aby utworzyć konto, zaakceptuj Regulamin i Politykę prywatności.");
             return;
         }
 
@@ -89,7 +69,7 @@ export function AuthForm({mode, initialError}: AuthFormProps) {
                 });
 
                 if (result.error) {
-                    setError(getErrorMessage(result.error));
+                    setError(getAuthErrorMessage(result.error));
                     return;
                 }
 
@@ -111,14 +91,14 @@ export function AuthForm({mode, initialError}: AuthFormProps) {
                     return;
                 }
 
-                setError(getErrorMessage(result.error));
+                setError(getAuthErrorMessage(result.error));
                 return;
             }
 
             router.replace("/profile");
             router.refresh();
         } catch (caughtError) {
-            setError(getErrorMessage(caughtError));
+            setError(getAuthErrorMessage(caughtError));
         } finally {
             setIsPending(false);
         }
@@ -145,10 +125,10 @@ export function AuthForm({mode, initialError}: AuthFormProps) {
             });
 
             if (result.error) {
-                setError(getErrorMessage(result.error));
+                setError(getAuthErrorMessage(result.error, "Nie udało się zalogować przez Google. Spróbuj ponownie."));
             }
         } catch (caughtError) {
-            setError(getErrorMessage(caughtError));
+            setError(getAuthErrorMessage(caughtError, "Nie udało się zalogować przez Google. Spróbuj ponownie."));
         } finally {
             setIsPending(false);
         }

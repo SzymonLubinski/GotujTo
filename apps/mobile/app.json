@@ -4,7 +4,7 @@
     "description": "Kulinarne inspiracje dopasowane do promocji i Twojej lodówki.",
     "slug": "mobile",
     "version": "1.0.0",
-    "orientation": "portrait",
+    "orientation": "default",
     "icon": "./assets/images/brand/gotujto-app-icon.png",
     "scheme": "mobile",
     "userInterfaceStyle": "automatic",
@@ -39,6 +39,15 @@
         }
       ],
       "expo-image",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "enableMinifyInReleaseBuilds": true,
+            "enableShrinkResourcesInReleaseBuilds": true
+          }
+        }
+      ],
       [
         "expo-image-picker",
         {

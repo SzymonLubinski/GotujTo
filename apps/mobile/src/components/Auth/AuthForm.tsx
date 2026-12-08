@@ -12,32 +12,13 @@ import {AuthDiagnosticsPanel} from "@/components/Auth/AuthDiagnosticsPanel";
 import {recordAuthDiagnostic} from "@/lib/authDiagnostics";
 import {getNativeGoogleIdToken} from "@/lib/nativeGoogleSignIn";
 import {TERMS_VERSION} from "@gotujto/shared/data/legal";
+import {getAuthErrorMessage} from "@gotujto/shared/data/auth-errors";
 
 type AuthMode = "login" | "register";
 
 type AuthFormProps = {
     mode: AuthMode;
 };
-
-function getErrorMessage(error: unknown) {
-    if (typeof error === "object" && error !== null) {
-        const details = error as {code?: unknown; message?: unknown; status?: unknown};
-
-        if (details.status === 429) {
-            return "Zbyt wiele prób. Spróbuj ponownie później.";
-        }
-
-        if (details.code === "EMAIL_NOT_VERIFIED") {
-            return "Adres e-mail nie został jeszcze potwierdzony.";
-        }
-
-        if (typeof details.message === "string" && details.message.length > 0) {
-            return details.message;
-        }
-    }
-
-    return "Nie udało się wykonać tej operacji. Spróbuj ponownie.";
-}
 
 function hasErrorCode(error: unknown, code: string) {
     return typeof error === "object"
@@ -108,7 +89,7 @@ export default function AuthForm({mode}: AuthFormProps) {
         }
 
         if (isRegistering && !hasAcceptedTerms) {
-            setTermsError("Aby utworzyc konto, zaakceptuj Regulamin i Polityke prywatnosci.");
+            setTermsError("Aby utworzyć konto, zaakceptuj Regulamin i Politykę prywatności.");
             return;
         }
 
@@ -130,7 +111,7 @@ export default function AuthForm({mode}: AuthFormProps) {
                 });
 
                 if (result.error) {
-                    setError(getErrorMessage(result.error));
+                    setError(getAuthErrorMessage(result.error));
                     return;
                 }
 
@@ -147,13 +128,13 @@ export default function AuthForm({mode}: AuthFormProps) {
 
             if (result.error) {
                 setNeedsVerification(hasErrorCode(result.error, "EMAIL_NOT_VERIFIED"));
-                setError(getErrorMessage(result.error));
+                setError(getAuthErrorMessage(result.error));
                 return;
             }
 
             router.replace("/(tabs)/profile" as never);
         } catch (caughtError) {
-            setError(getErrorMessage(caughtError));
+            setError(getAuthErrorMessage(caughtError));
         } finally {
             setIsPending(false);
         }
@@ -177,13 +158,13 @@ export default function AuthForm({mode}: AuthFormProps) {
             });
 
             if (result.error) {
-                setError(getErrorMessage(result.error));
+                setError(getAuthErrorMessage(result.error, "Nie udało się wysłać linku aktywacyjnego. Spróbuj ponownie."));
                 return;
             }
 
             setNotice("Wysłaliśmy nowy link aktywacyjny na podany adres.");
         } catch (caughtError) {
-            setError(getErrorMessage(caughtError));
+            setError(getAuthErrorMessage(caughtError, "Nie udało się wysłać linku aktywacyjnego. Spróbuj ponownie."));
         } finally {
             setIsPending(false);
         }
@@ -230,7 +211,7 @@ export default function AuthForm({mode}: AuthFormProps) {
 
             if (result.error) {
                 void recordAuthDiagnostic("Google zwrocil blad", getSafeErrorDetails(result.error));
-                setError(getErrorMessage(result.error));
+                setError(getAuthErrorMessage(result.error, "Nie udało się zalogować przez Google. Spróbuj ponownie."));
                 return;
             }
 
@@ -244,10 +225,14 @@ export default function AuthForm({mode}: AuthFormProps) {
                 hasError: Boolean(sessionResult.error),
                 ...getSafeErrorDetails(sessionResult.error),
             });
+            if (!sessionResult.data?.session) {
+                setError(getAuthErrorMessage(sessionResult.error, "Nie udało się dokończyć logowania przez Google. Spróbuj ponownie."));
+                return;
+            }
             router.replace("/(tabs)/profile" as never);
         } catch (caughtError) {
             void recordAuthDiagnostic("Google rzucil wyjatek", getSafeErrorDetails(caughtError));
-            setError(getErrorMessage(caughtError));
+            setError(getAuthErrorMessage(caughtError, "Nie udało się zalogować przez Google. Spróbuj ponownie."));
         } finally {
             setIsPending(false);
         }

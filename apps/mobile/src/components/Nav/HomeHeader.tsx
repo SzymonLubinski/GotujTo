@@ -12,9 +12,10 @@ import {type StoresT} from "@gotujto/shared/data/stableData";
 type HomeHeaderProps = {
     selectedStores: StoresT[];
     onSelectedStoresChange: (stores: StoresT[]) => void;
+    onHeightChange?: (height: number) => void;
 };
 
-export default function HomeHeader({selectedStores, onSelectedStoresChange}: HomeHeaderProps) {
+export default function HomeHeader({selectedStores, onSelectedStoresChange, onHeightChange}: HomeHeaderProps) {
     const insets = useSafeAreaInsets();
     const router = useRouter();
     const storesSheetRef = useRef<BottomSheetModal>(null);
@@ -23,6 +24,7 @@ export default function HomeHeader({selectedStores, onSelectedStoresChange}: Hom
         <>
             <View className="absolute left-0 right-0 z-50 flex-row items-center justify-between px-5"
                   style={{paddingTop: insets.top + 12}}
+                  onLayout={event => onHeightChange?.(event.nativeEvent.layout.height)}
             >
                 <Image
                     source={require("../../../assets/images/brand/gotujto-logo-dark.png")}

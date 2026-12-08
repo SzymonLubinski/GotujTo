@@ -10,16 +10,17 @@ type StandardContentProps = {
     topContent?: ReactNode;
     sourceInfo?: ReactNode;
     onOpenRecipe: () => void;
+    topInset?: number;
 };
 
-export default function StandardContent({recipe, topContent, sourceInfo, onOpenRecipe}: StandardContentProps) {
+export default function StandardContent({recipe, topContent, sourceInfo, onOpenRecipe, topInset = 0}: StandardContentProps) {
     const router = useRouter();
     return (
         <View className="absolute inset-0"
               pointerEvents="box-none"
         >
             {topContent && (
-                <View className="absolute inset-x-0 top-20 items-start px-5"
+                <View className="absolute inset-x-0 items-start px-5" style={{top: topInset + 12}}
                       pointerEvents="none"
                 >
                     {topContent}

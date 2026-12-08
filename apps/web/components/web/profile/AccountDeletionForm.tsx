@@ -12,26 +12,10 @@ import {Card, CardContent, CardDescription, CardHeader, CardTitle} from "@/compo
 import {Checkbox} from "@/components/ui/checkbox";
 import {Input} from "@/components/ui/input";
 import {Label} from "@/components/ui/label";
+import {getAuthErrorMessage} from "@gotujto/shared/data/auth-errors";
 
 function getErrorMessage(error: unknown) {
-    if (
-        typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        error.code === "SESSION_EXPIRED"
-    ) {
-        return "Dla bezpieczenstwa zaloguj sie ponownie i sprobuj jeszcze raz.";
-    }
-
-    if (typeof error === "object" && error !== null && "message" in error) {
-        const {message} = error as {message?: unknown};
-
-        if (typeof message === "string" && message.length > 0) {
-            return message;
-        }
-    }
-
-    return "Nie udalo sie usunac konta. Sprobuj ponownie.";
+    return getAuthErrorMessage(error, "Nie udało się usunąć konta. Spróbuj ponownie.");
 }
 
 export function AccountDeletionForm({hasCredentialAccount}: {hasCredentialAccount: boolean}) {

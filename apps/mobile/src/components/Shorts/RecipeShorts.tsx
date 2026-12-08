@@ -15,10 +15,13 @@ type RecipeShortsProps = {
     items: ShortsFeedItem[];
     onApproachingEnd?: () => void;
     productIds?: Id<"products">[];
+    topInset?: number;
 };
 
-export default function RecipeShorts({items, onApproachingEnd, productIds}: RecipeShortsProps) {
-    const {width, height} = useWindowDimensions();
+export default function RecipeShorts({items, onApproachingEnd, productIds, topInset}: RecipeShortsProps) {
+    const window = useWindowDimensions();
+    const [viewport, setViewport] = useState<{width: number; height: number} | null>(null);
+    const {width, height} = viewport ?? window;
     const {isAuthenticated} = useConvexAuth();
     const blockedUsers = useQuery(api.userDashboard.getBlockedUsers, {});
     const visibleItems = useMemo(() => {
@@ -36,6 +39,14 @@ export default function RecipeShorts({items, onApproachingEnd, productIds}: Reci
     const lastTriggeredBoundaryRef = useRef<string | null>(null);
     const itemsRef = useRef(visibleItems);
     const onApproachingEndRef = useRef(onApproachingEnd);
+    const previousHeightRef = useRef(height);
+
+    useEffect(() => {
+        if (previousHeightRef.current !== height) {
+            previousHeightRef.current = height;
+            verticalListRef.current?.scrollToOffset({offset: activeItemIndex * height, animated: false});
+        }
+    }, [height, activeItemIndex]);
 
     useEffect(() => {
         itemsRef.current = visibleItems;
@@ -88,6 +99,13 @@ export default function RecipeShorts({items, onApproachingEnd, productIds}: Reci
     return (
         <FlatList<ShortsFeedItem>
             ref={verticalListRef}
+            onLayout={event => {
+                const {width: nextWidth, height: nextHeight} = event.nativeEvent.layout;
+                if (nextWidth > 0 && nextHeight > 0) {
+                    setViewport(current => current?.width === nextWidth && current.height === nextHeight
+                        ? current : {width: nextWidth, height: nextHeight});
+                }
+            }}
             data={visibleItems}
             keyExtractor={item => item.id}
             renderItem={({item, index}) => {
@@ -123,6 +141,7 @@ export default function RecipeShorts({items, onApproachingEnd, productIds}: Reci
                         isMuted={isMuted}
                         onMutedChange={setIsMuted}
                         productIds={productIds}
+                        topInset={topInset}
                     />
                 );
             }}

@@ -8,26 +8,10 @@ import {authClient} from "@/lib/auth-client";
 import {Button} from "@/components/ui/button";
 import {Input} from "@/components/ui/input";
 import {Label} from "@/components/ui/label";
+import {getAuthErrorMessage} from "@gotujto/shared/data/auth-errors";
 
 function getErrorMessage(error: unknown) {
-    if (
-        typeof error === "object" &&
-        error !== null &&
-        "status" in error &&
-        error.status === 429
-    ) {
-        return "Zbyt wiele prob. Sprobuj ponownie pozniej.";
-    }
-
-    if (typeof error === "object" && error !== null && "message" in error) {
-        const {message} = error as {message?: unknown};
-
-        if (typeof message === "string" && message.length > 0) {
-            return message;
-        }
-    }
-
-    return "Nie udało się wysłać linku. Spróbuj ponownie.";
+    return getAuthErrorMessage(error, "Nie udało się wysłać linku. Spróbuj ponownie.");
 }
 
 export function PasswordResetRequestForm() {

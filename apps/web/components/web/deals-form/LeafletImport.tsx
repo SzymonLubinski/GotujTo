@@ -39,6 +39,7 @@ const resultSchema = z.object({
     errors: z.array(z.object({page: z.number().int().positive(), message: z.string().max(1000)})).max(2000).optional(),
     diagnostics: z.object({requestedModel: z.string(), modelVersion: z.string().nullable(), trace: z.array(z.string()).max(30)}).optional(),
     ignoredCount: z.number().int().nonnegative().optional(),
+    filterStats: z.object({excluded: z.number().int().nonnegative(), missingRegularPrice: z.number().int().nonnegative(), duplicates: z.number().int().nonnegative()}).optional(),
 })
 
 export type LeafletOffer = z.infer<typeof offerSchema>
@@ -247,6 +248,7 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
                         <h3 className="text-lg font-semibold">Propozycje z gazetki</h3>
                         <p className="break-words text-sm text-muted-foreground">{result.store} · {result.source.name} · {result.offers.length} propozycji · zaznaczono {selected.size}</p>
                         {!!result.ignoredCount && <p className="text-xs text-muted-foreground">Pominięto ignorowane pozycje: {result.ignoredCount}.</p>}
+                        {result.filterStats && <p className="text-xs text-muted-foreground">Filtr po analizie: wykluczone produkty: {result.filterStats.excluded}, brak ceny regularnej: {result.filterStats.missingRegularPrice}, duplikaty: {result.filterStats.duplicates}. Gemini mogło pominąć dodatkowe pozycje.</p>}
                     </div>
                     {result.offers.length > 0 && <div className="flex flex-wrap gap-2">
                         <Button type="button" variant="outline" size="sm" disabled={!!ignoreBusy} onClick={() => setSelected(new Set(result.offers.map((_, i) => i)))}>Zaznacz wszystkie</Button>

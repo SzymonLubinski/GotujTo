@@ -9,6 +9,7 @@
  */
 
 import type * as auth from "../auth.js";
+import type * as authAdapterCompatibility from "../authAdapterCompatibility.js";
 import type * as blog from "../blog.js";
 import type * as contactRateLimits from "../contactRateLimits.js";
 import type * as convex__generated_api from "../convex/_generated/api.js";
@@ -23,6 +24,7 @@ import type * as leafletIgnored from "../leafletIgnored.js";
 import type * as legal from "../legal.js";
 import type * as lib_leafletDates from "../lib/leafletDates.js";
 import type * as lib_leafletGeminiDiagnostics from "../lib/leafletGeminiDiagnostics.js";
+import type * as lib_leafletOfferFilter from "../lib/leafletOfferFilter.js";
 import type * as lib_leafletProductMatch from "../lib/leafletProductMatch.js";
 import type * as lib_leafletRetry from "../lib/leafletRetry.js";
 import type * as lib_newsletterRecipient from "../lib/newsletterRecipient.js";
@@ -44,6 +46,7 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   auth: typeof auth;
+  authAdapterCompatibility: typeof authAdapterCompatibility;
   blog: typeof blog;
   contactRateLimits: typeof contactRateLimits;
   "convex/_generated/api": typeof convex__generated_api;
@@ -58,6 +61,7 @@ declare const fullApi: ApiFromModules<{
   legal: typeof legal;
   "lib/leafletDates": typeof lib_leafletDates;
   "lib/leafletGeminiDiagnostics": typeof lib_leafletGeminiDiagnostics;
+  "lib/leafletOfferFilter": typeof lib_leafletOfferFilter;
   "lib/leafletProductMatch": typeof lib_leafletProductMatch;
   "lib/leafletRetry": typeof lib_leafletRetry;
   "lib/newsletterRecipient": typeof lib_newsletterRecipient;

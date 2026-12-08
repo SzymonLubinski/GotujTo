@@ -1,8 +1,8 @@
 import {type ReactNode, useEffect, useState} from "react";
-import {ActivityIndicator, Image, Pressable, ScrollView, TextInput, View} from "react-native";
+import {ActivityIndicator, Alert, Image, Linking, Pressable, ScrollView, TextInput, View} from "react-native";
 import {useRouter} from "expo-router";
 import {useConvexAuth, useMutation, useQuery} from "convex/react";
-import {AlertTriangle, Bell, BookOpenText, ChefHat, Heart, LockKeyhole, LogIn, LogOut, Mail, Plus, Refrigerator, Settings2, Trash2, UserPlus, UserRound} from "lucide-react-native";
+import {Bell, BookOpenText, ChefHat, Heart, LockKeyhole, LogIn, LogOut, Mail, Plus, Refrigerator, Settings2, Trash2, UserPlus, UserRound} from "lucide-react-native";
 
 import {api} from "@gotujto/convex/_generated/api";
 import {type Doc} from "@gotujto/convex/_generated/dataModel";
@@ -15,6 +15,7 @@ import {ProfileAvatarForm} from "@/components/Profile/ProfileAvatarForm";
 import {recordAuthDiagnostic} from "@/lib/authDiagnostics";
 import {clearSavedPushDevice, getExpoPushTokenIfGranted, getSavedPushDevice, requestExpoPushToken, savePushDevice} from "@/lib/pushNotifications";
 import {runPushDeviceOperation} from "@/lib/pushDeviceSync";
+import {getAuthErrorMessage} from "@gotujto/shared/data/auth-errors";
 
 type ProfileTab = "settings" | "favorites" | "fridge" | "recipes" | "blog";
 type Submission = Doc<"recipeSubmissions"> | Doc<"blogSubmissions">;
@@ -74,7 +75,7 @@ export function ProfileDashboard() {
                 return await authClient.signOut();
             });
             if (result.error) {
-                toast({title: getErrorMessage(result.error, "Nie udało się wylogować."), variant: "destructive"});
+                toast({title: getAuthErrorMessage(result.error, "Nie udało się wylogować."), variant: "destructive"});
                 return;
             }
             router.replace("/" as never);
@@ -135,7 +136,6 @@ function SettingsTab({email, image, onSignOut}: {email: string; image?: string |
     const router = useRouter();
     const {toast} = useToast();
     const requestEmailChange = useMutation(api.userDashboard.requestEmailChange);
-    const prepareAccountDeletion = useMutation(api.userDashboard.prepareAccountDeletion);
     const notificationPreferences = useQuery(api.notifications.getPreferences, {});
     const updateNotificationPreferences = useMutation(api.notifications.updatePreferences);
     const registerPushToken = useMutation(api.notifications.registerPushToken);
@@ -143,10 +143,6 @@ function SettingsTab({email, image, onSignOut}: {email: string; image?: string |
     const [newEmail, setNewEmail] = useState("");
     const [currentPassword, setCurrentPassword] = useState("");
     const [newPassword, setNewPassword] = useState("");
-    const [deletePassword, setDeletePassword] = useState("");
-    const [confirmation, setConfirmation] = useState("");
-    const [deleteApprovedRecipes, setDeleteApprovedRecipes] = useState(false);
-    const [showDeletion, setShowDeletion] = useState(false);
     const [isPending, setIsPending] = useState(false);
     const [isNotificationPending, setIsNotificationPending] = useState(false);
 
@@ -225,42 +221,14 @@ function SettingsTab({email, image, onSignOut}: {email: string; image?: string |
         try {
             const result = await authClient.changePassword({currentPassword, newPassword, revokeOtherSessions: true});
             if (result.error) {
-                toast({title: getErrorMessage(result.error, "Nie udalo sie zmienic hasla."), variant: "destructive"});
+                toast({title: getAuthErrorMessage(result.error, "Nie udało się zmienić hasła."), variant: "destructive"});
                 return;
             }
             setCurrentPassword("");
             setNewPassword("");
-            toast({title: "Haslo zostalo zmienione. Pozostale sesje zostaly wylogowane."});
+            toast({title: "Hasło zostało zmienione. Pozostałe sesje zostały wylogowane."});
         } catch (error) {
             toast({title: getErrorMessage(error, "Nie udalo sie zmienic hasla."), variant: "destructive"});
-        } finally {
-            setIsPending(false);
-        }
-    }
-
-    async function handleDeleteAccount() {
-        if (confirmation.trim().toUpperCase() !== "USUN") {
-            toast({title: 'Wpisz "USUN", aby potwierdzic usuniecie konta.', variant: "destructive"});
-            return;
-        }
-        if (hasCredentialAccount && !deletePassword) {
-            toast({title: "Podaj obecne haslo, aby usunac konto.", variant: "destructive"});
-            return;
-        }
-        setIsPending(true);
-        try {
-            await prepareAccountDeletion({deleteApprovedRecipes});
-            const result = await authClient.deleteUser({
-                callbackURL: "/",
-                ...(hasCredentialAccount ? {password: deletePassword} : {}),
-            });
-            if (result.error) {
-                toast({title: getErrorMessage(result.error, "Nie udalo sie usunac konta."), variant: "destructive"});
-                return;
-            }
-            router.replace("/" as never);
-        } catch (error) {
-            toast({title: getErrorMessage(error, "Nie udalo sie usunac konta."), variant: "destructive"});
         } finally {
             setIsPending(false);
         }
@@ -304,12 +272,7 @@ function SettingsTab({email, image, onSignOut}: {email: string; image?: string |
             <Text className="text-sm leading-5 text-white/70">Mozesz dodac haslo do konta GotujTo. Wyslemy link na ten adres e-mail.</Text>
             <PrimaryButton onPress={() => router.push("/forgot-password" as never)}>Nadaj haslo do konta GotujTo</PrimaryButton>
         </SettingsCard>}
-        {!showDeletion ? <Pressable onPress={() => setShowDeletion(true)} className="mt-2 flex-row items-center justify-center gap-2 rounded-full border border-red-400/30 bg-red-950/20 py-3 active:bg-red-950/40"><Trash2 size={18} color="#fecaca" /><Text className="font-semibold text-red-100">Usuwanie konta</Text></Pressable> : <SettingsCard icon={<AlertTriangle size={20} color="#fca5a5" />} title="Usun konto" description="Tej operacji nie da sie cofnac. Lodowka, ulubione i niezaakceptowane zgloszenia zostana usuniete.">
-            <Pressable onPress={() => setDeleteApprovedRecipes(value => !value)} className="flex-row items-start gap-3 rounded-xl border border-white/10 bg-black/20 p-3 active:bg-white/5"><View className={deleteApprovedRecipes ? "mt-0.5 size-5 items-center justify-center rounded border border-red-300 bg-red-400" : "mt-0.5 size-5 rounded border border-red-300/60"}>{deleteApprovedRecipes && <Text className="text-xs font-bold text-black">✓</Text>}</View><Text className="flex-1 text-sm leading-5 text-white/80">Usun rowniez moje zaakceptowane przepisy. Bez zaznaczenia zostana zachowane i przypisane autorowi GotujTo.</Text></Pressable>
-            {hasCredentialAccount && <SettingsInput label="Obecne haslo" value={deletePassword} onChangeText={setDeletePassword} secureTextEntry autoComplete="current-password" />}
-            <SettingsInput label='Wpisz "USUN", aby potwierdzic' value={confirmation} onChangeText={setConfirmation} autoCapitalize="characters" />
-            <Pressable disabled={isPending} onPress={() => void handleDeleteAccount()} className="h-12 items-center justify-center rounded-full bg-red-500 active:bg-red-400 disabled:opacity-50"><Text className="font-bold text-white">Usun konto na zawsze</Text></Pressable>
-        </SettingsCard>}
+        <Pressable onPress={() => void Linking.openURL("https://gotujto.com/usun-konto").catch(() => toast({title: "Nie udało się otworzyć strony usuwania konta.", variant: "destructive"}))} className="mt-2 flex-row items-center justify-center gap-2 rounded-full border border-red-400/30 bg-red-950/20 py-3 active:bg-red-950/40"><Trash2 size={18} color="#fecaca" /><Text className="font-semibold text-red-100">Usuwanie konta</Text></Pressable>
         <Pressable onPress={() => void onSignOut()} className="mt-3 flex-row items-center justify-center gap-2 rounded-full border border-red-400/30 bg-red-950/20 py-3 active:bg-red-950/40"><LogOut size={18} color="#fecaca" /><Text className="font-semibold text-red-100">Wyloguj sie</Text></Pressable>
     </View>;
 }
@@ -369,6 +332,10 @@ function FridgeTab({products}: {products: Doc<"products">[] | undefined}) {
 
 function SubmissionsTab({kind, submissions}: {kind: "recipe" | "blog"; submissions: Submission[] | undefined}) {
     const router = useRouter();
+    const {toast} = useToast();
+    const deleteRecipe = useMutation(api.userDashboard.deleteRecipeSubmission);
+    const deleteBlog = useMutation(api.userDashboard.deleteBlogSubmission);
+    const [deletingId, setDeletingId] = useState<string | null>(null);
     const isRecipe = kind === "recipe";
     if (submissions === undefined) return <LoadingContent />;
     if (!submissions.length) return <EmptyContent icon={isRecipe ? <ChefHat size={25} color="#a3e635" /> : <BookOpenText size={25} color="#a3e635" />} title={isRecipe ? "Nie wysłano jeszcze przepisów" : "Nie wysłano jeszcze postów"} description={isRecipe ? "Formularz dodania przepisu pojawi się w kolejnym etapie." : "Formularz dodania posta pojawi się w kolejnym etapie."} />;
@@ -379,14 +346,31 @@ function SubmissionsTab({kind, submissions}: {kind: "recipe" | "blog"; submissio
         const open = () => publishedId && router.push((recipe ? `/recipe/${publishedId}` : `/blog/${publishedId}`) as never);
         const statusClass = submission.status === "approved" ? "text-lime-300" : submission.status === "rejected" ? "text-red-300" : "text-amber-200";
         const status = submission.status === "approved" ? "Zatwierdzono" : submission.status === "rejected" ? "Odrzucono" : "Oczekuje";
-        return <Pressable key={submission._id} disabled={!publishedId} onPress={open} className="rounded-2xl border border-white/10 bg-white/5 p-4 active:bg-white/10 disabled:opacity-75">
+        const confirmDelete = () => Alert.alert(
+            recipe ? "Usuń przepis" : "Usuń wpis",
+            "Jeśli treść jest opublikowana, zniknie także dla innych użytkowników wraz z komentarzami i ulubionymi.",
+            [{text: "Anuluj", style: "cancel"}, {text: "Usuń", style: "destructive", onPress: () => {
+                setDeletingId(submission._id);
+                const operation = recipe
+                    ? deleteRecipe({submissionId: submission._id})
+                    : deleteBlog({submissionId: submission._id});
+                void operation.catch(() => toast({title: "Nie udało się usunąć treści. Spróbuj ponownie.", variant: "destructive"}))
+                    .finally(() => setDeletingId(null));
+            }}],
+        );
+        return <View key={submission._id} className="rounded-2xl border border-white/10 bg-white/5 p-4">
+            <Pressable disabled={!publishedId} onPress={open}>
             <Text className="text-base font-semibold text-white">{title}</Text>
             <Text className={`mt-2 text-sm ${statusClass}`}>{status}{publishedId ? " · Otwórz" : ""}</Text>
             {submission.adminNote && <View className="mt-3 rounded-lg bg-white/5 px-3 py-2">
                 <Text className="text-sm font-semibold text-white/80">Wiadomość od administratora</Text>
                 <Text className="mt-1 text-sm leading-5 text-white/80">{submission.adminNote}</Text>
             </View>}
-        </Pressable>;
+            </Pressable>
+            <Pressable disabled={deletingId !== null} onPress={confirmDelete} className="mt-3 self-start py-2">
+                <Text className="font-semibold text-red-300">{deletingId === submission._id ? "Usuwanie..." : recipe ? "Usuń przepis" : "Usuń wpis"}</Text>
+            </Pressable>
+        </View>;
     })}</View>;
 }
 

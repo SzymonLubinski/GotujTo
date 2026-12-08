@@ -55,6 +55,7 @@ function getRequiredBlogCount(recipeCount: number, seed: string) {
 
 export default function Index() {
     const {selectedStores, setSelectedStores, isReady: areStoresReady} = useSelectedStores();
+    const [headerHeight, setHeaderHeight] = useState(110);
     const [feedSession, setFeedSession] = useState<FeedSession>(() => ({
         randomSeed: `${Date.now()}-${Math.random()}`,
         createdBefore: Date.now(),
@@ -250,11 +251,13 @@ export default function Index() {
             <HomeHeader
                 selectedStores={selectedStores}
                 onSelectedStoresChange={handleSelectedStoresChange}
+                onHeightChange={setHeaderHeight}
             />
 
             <RecipeShorts
                 key={`${selectedStores.join("|")}:${feedSession.randomSeed}`}
                 items={feedItems}
+                topInset={headerHeight}
                 onApproachingEnd={
                     handleApproachingEnd
                 }

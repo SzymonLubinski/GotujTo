@@ -13,6 +13,7 @@ import { FieldGroup } from "@/components/ui/field"
 import ProductInputController from "@/components/controllers/ProductInputController";
 import {addDealsAction, rememberLeafletProductAction} from "@/app/actions";
 import LeafletImport, {type LeafletOffer, type LeafletResult} from "./LeafletImport"
+import {stores} from "@gotujto/shared/data/stableData"
 
 function toDateTimeLocalValue(date: Date) {
     const timezoneOffset = date.getTimezoneOffset() * 60_000
@@ -43,6 +44,7 @@ export default function DealsForm() {
     const [sourceOffers, setSourceOffers] = useState<(LeafletOffer | null)[]>([null])
     const [savingMatch, setSavingMatch] = useState<string | null>(null)
     const [matchMessages, setMatchMessages] = useState<Record<string, {ok: boolean; message: string} | undefined>>({})
+    const [bulkStore, setBulkStore] = useState<DealsFormValues["deals"][number]["store"] | "">("")
 
     const form = useForm<DealsFormValues>({
         resolver: zodResolver(dealsFormSchema),
@@ -121,6 +123,22 @@ export default function DealsForm() {
             <LeafletImport onImport={importOffers} />
             <FormProvider {...form}>
                 <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-6">
+                    <div className="space-y-3 rounded-xl border bg-muted/20 p-4">
+                        <div>
+                            <label htmlFor="bulk-store" className="text-sm font-medium">Zmień sklep dla wszystkich promocji</label>
+                            <p className="mt-1 text-sm text-muted-foreground">Zmiana dotyczy wszystkich pozycji w formularzu i zostanie zapisana dopiero po dodaniu promocji.</p>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                            <select id="bulk-store" value={bulkStore} onChange={event => setBulkStore(stores.find(store => store === event.target.value) ?? "")} className="min-h-10 min-w-48 rounded-md border bg-background px-3 text-sm" disabled={form.formState.isSubmitting}>
+                                <option value="">Wybierz sklep</option>
+                                {stores.map(store => <option key={store} value={store}>{store}</option>)}
+                            </select>
+                            <Button type="button" variant="outline" disabled={!bulkStore || form.formState.isSubmitting} onClick={() => {
+                                if (!bulkStore) return
+                                form.getValues("deals").forEach((_, index) => form.setValue(`deals.${index}.store`, bulkStore, {shouldDirty: true, shouldValidate: true}))
+                            }}>Zastosuj do wszystkich ({fields.length})</Button>
+                        </div>
+                    </div>
                     <div className="space-y-4">
                         {fields.map((deal, index) => (
                             <Card key={deal.id}>

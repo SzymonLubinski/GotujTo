@@ -9,17 +9,10 @@ import {authClient} from "@/lib/auth-client";
 import {Button} from "@/components/ui/button";
 import {Input} from "@/components/ui/input";
 import {Label} from "@/components/ui/label";
+import {getAuthErrorMessage} from "@gotujto/shared/data/auth-errors";
 
 function getErrorMessage(error: unknown) {
-    if (typeof error === "object" && error !== null && "message" in error) {
-        const {message} = error as {message?: unknown};
-
-        if (typeof message === "string" && message.length > 0) {
-            return message;
-        }
-    }
-
-    return "Nie udało się ustawić nowego hasła. Poproś o nowy link.";
+    return getAuthErrorMessage(error, "Nie udało się ustawić nowego hasła. Poproś o nowy link.");
 }
 
 export function ResetPasswordForm() {

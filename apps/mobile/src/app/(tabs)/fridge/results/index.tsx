@@ -10,6 +10,7 @@ import {ShortsFeedItem} from "@gotujto/shared/types/result-type";
 
 export default function FridgeResultsScreen() {
     const [standardStarted, setStandardStarted] = useState(false);
+    const [headerHeight, setHeaderHeight] = useState(120);
     const [feedSession] = useState(() => ({
         randomSeed: `${Date.now()}-${Math.random()}`,
         createdBefore: Date.now(),
@@ -72,9 +73,10 @@ export default function FridgeResultsScreen() {
             <RecipeShorts items={feedItems}
                           onApproachingEnd={handleApproachingEnd}
                           productIds={uniqueProductIds}
+                          topInset={headerHeight}
             />
 
-            <FridgeResultsHeader resultsCount={fridgeRecipes.length}/>
+            <FridgeResultsHeader resultsCount={fridgeRecipes.length} onHeightChange={setHeaderHeight}/>
         </View>
     );
 }

@@ -6,9 +6,10 @@ import {Text} from "@/components/ui/text";
 
 type FridgeResultsHeaderProps = {
     resultsCount: number;
+    onHeightChange?: (height: number) => void;
 };
 
-export default function FridgeResultsHeader({resultsCount}: FridgeResultsHeaderProps) {
+export default function FridgeResultsHeader({resultsCount, onHeightChange}: FridgeResultsHeaderProps) {
     const router = useRouter();
     const insets = useSafeAreaInsets();
 
@@ -24,6 +25,7 @@ export default function FridgeResultsHeader({resultsCount}: FridgeResultsHeaderP
     return (
         <View className="absolute inset-x-0 top-0 z-30 px-4"
               style={{paddingTop: insets.top + 8}}
+              onLayout={event => onHeightChange?.(event.nativeEvent.layout.height)}
               pointerEvents="box-none"
         >
             <View className="min-h-16 flex-row items-center rounded-2xl border border-white/10 bg-black/75 px-3 py-2">

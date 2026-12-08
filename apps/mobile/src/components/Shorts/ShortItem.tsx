@@ -17,9 +17,10 @@ type ShortItemProps = {
     isMuted: boolean;
     onMutedChange: (muted: boolean) => void;
     productIds?: Id<"products">[];
+    topInset?: number;
 };
 
-export default function ShortItem({item, width, height, isActive, productIds, isMuted, onMutedChange}: ShortItemProps) {
+export default function ShortItem({item, width, height, isActive, productIds, isMuted, onMutedChange, topInset}: ShortItemProps) {
     const {recipe} = item;
     const router = useRouter();
 
@@ -58,6 +59,7 @@ export default function ShortItem({item, width, height, isActive, productIds, is
 
             <ShortContent item={item}
                           onOpenRecipe={handleOpenRecipe}
+                          topInset={topInset}
             />
 
             <ShortActions

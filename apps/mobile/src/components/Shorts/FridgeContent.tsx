@@ -8,9 +8,10 @@ type FridgeItem = Extract<ShortItemData, {source: "fridge"}>;
 type FridgeContentProps = {
     item: FridgeItem;
     onOpenRecipe: () => void;
+    topInset?: number;
 };
 
-export default function FridgeContent({item, onOpenRecipe}: FridgeContentProps) {
+export default function FridgeContent({item, onOpenRecipe, topInset}: FridgeContentProps) {
     const matchedCount = getGroupCount(item.matchedGroups);
     const requiredCount = getGroupCount(item.requiredGroups);
     const topContent = (
@@ -32,6 +33,7 @@ export default function FridgeContent({item, onOpenRecipe}: FridgeContentProps) 
     return (
         <StandardContent recipe={item.recipe}
                          topContent={topContent}
+                         topInset={topInset}
                          sourceInfo={sourceInfo}
                          onOpenRecipe={onOpenRecipe}
         />

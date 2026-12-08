@@ -7,16 +7,17 @@ import StandardContent from "./StandardContent";
 type ShortContentProps = {
     item: ShortItemData;
     onOpenRecipe: () => void;
+    topInset?: number;
 };
 
-export default function ShortContent({item, onOpenRecipe}: ShortContentProps) {
+export default function ShortContent({item, onOpenRecipe, topInset}: ShortContentProps) {
     const renderContent = () => {
         switch (item.source) {
             case "deals":
-                return <DealContent item={item} onOpenRecipe={onOpenRecipe}/>;
+                return <DealContent item={item} onOpenRecipe={onOpenRecipe} topInset={topInset}/>;
 
             case "fridge":
-                return <FridgeContent item={item} onOpenRecipe={onOpenRecipe}/>;
+                return <FridgeContent item={item} onOpenRecipe={onOpenRecipe} topInset={topInset}/>;
 
             case "standard":
                 return <StandardContent recipe={item.recipe} onOpenRecipe={onOpenRecipe}/>;

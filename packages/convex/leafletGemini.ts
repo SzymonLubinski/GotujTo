@@ -7,6 +7,7 @@ import {leafletCalendar} from "./lib/leafletDates";
 import {inspectGeminiResponse} from "./lib/leafletGeminiDiagnostics";
 import {retryGemini503} from "./lib/leafletRetry";
 import {filterIgnoredLeafletOffers, normalizeLeafletProductName, resolveLeafletProduct, resolveRememberedProduct} from "./lib/leafletProductMatch";
+import {filterLeafletOffers} from "./lib/leafletOfferFilter";
 import productsCatalog from "./products-catalog.json";
 
 const internalJobs = (internal as any).leafletGemini;
@@ -122,7 +123,14 @@ export const analyze = internalAction({
       if (!catalogById.size || catalogById.size !== productsCatalog.length || productsCatalog.some(product => typeof product._id !== "string" || !product._id || typeof product.name !== "string" || !product.name)) {
         throw new PublicError("Plik katalogu produktów jest nieprawidłowy.");
       }
-      const catalogPrompt = prompt + "\nDopasuj każdy produkt z gazetki do ogólnego produktu z poniższego katalogu. W polu matchedProductId podaj wyłącznie dokładne ID z katalogu; jeżeli nie ma jednoznacznego dopasowania, podaj null. Nie zmieniaj nazwy produktu z gazetki w polu productName. Katalog [ID, nazwa]: " + JSON.stringify(productsCatalog.map(product => [product._id, product.name]));
+      const catalogPrompt = prompt + `
+Wybieraj wyłącznie produkty spożywcze nadające się jako składniki do przygotowania posiłków. Pomijaj:
+- alkohol, w tym piwo, wino i napoje alkoholowe;
+- gotowe dania i wyroby do bezpośredniego spożycia, np. gotową pizzę i lasagne, pączki, gotowe ciasta (makowiec, sernik, babkę, piernik, zawijaniec z orzechami), batoniki, wafelki, inne słodycze, chipsy, chrupki i zupki chińskie;
+- chleb i bułki; jogurty i serki deserowe Danio; kawę, herbatę oraz napoje typu cola, Sprite i Fanta;
+- kosmetyki, produkty higieniczne i środki czyszczące, np. żele pod prysznic, kremy do twarzy i płyny do mycia podłóg;
+- każdą ofertę bez wyraźnie podanej ceny regularnej, także oferty typu „Super cena”. Nie traktuj ceny za jednostkę, ceny z ostatnich 30 dni ani innej promocji jako ceny regularnej i nigdy jej nie wymyślaj.
+Nie odrzucaj zwykłych składników potraw tylko dlatego, że są przetworzone: np. mleko, masło, śmietana, sery do gotowania, mąka i produkty konserwowe są dozwolone. Odróżniaj surowe składniki od gotowych dań. Duplikaty o tej samej nazwie produktu i tej samej cenie promocyjnej zwróć tylko raz.\n` + "Dopasuj każdy produkt z gazetki do ogólnego produktu z poniższego katalogu. W polu matchedProductId podaj wyłącznie dokładne ID z katalogu; jeżeli nie ma jednoznacznego dopasowania, podaj null. Nie zmieniaj nazwy produktu z gazetki w polu productName. Katalog [ID, nazwa]: " + JSON.stringify(productsCatalog.map(product => [product._id, product.name]));
       const nullableString = {type: ["string", "null"]};
       const nullableNumber = {type: ["number", "null"]};
       const responseJsonSchema = {type: "object", properties: {pageCount: {type: "integer"}, offers: {type: "array", items: {type: "object", properties: {page: {type: "integer"}, productName: {type: "string"}, matchedProductId: nullableString, dealPrice: nullableNumber, regularPrice: nullableNumber, promotionDescription: nullableString, unit: nullableString, startsAt: nullableString, endsAt: nullableString}, required: ["page", "productName", "matchedProductId", "dealPrice", "regularPrice", "promotionDescription", "unit", "startsAt", "endsAt"]}}}, required: ["pageCount", "offers"]};
@@ -175,8 +183,9 @@ export const analyze = internalAction({
         .filter((name: string) => !!name && name.length <= 300))];
       if (allNormalizedNames.length > 2000) throw new PublicError("Wynik zawiera zbyt wiele różnych produktów.");
       const ignoredNames = new Set<string>(await ctx.runQuery((internal as any).leafletIgnored.getForNames, {names: allNormalizedNames}));
-      const {offers: activeOffers} = filterIgnoredLeafletOffers<Record<string, unknown>>(parsed.offers, ignoredNames);
-      const ignoredCount = parsed.offers.length - activeOffers.length;
+      const {offers: notManuallyIgnored} = filterIgnoredLeafletOffers<Record<string, unknown>>(parsed.offers, ignoredNames);
+      const ignoredCount = parsed.offers.length - notManuallyIgnored.length;
+      const {offers: activeOffers, counts: filterStats} = filterLeafletOffers(notManuallyIgnored);
       const proposedIds = [...new Set<string>(activeOffers
         .map((offer: Record<string, unknown>) => offer.matchedProductId)
         .filter((id: unknown): id is string => typeof id === "string" && catalogById.has(id)))];
@@ -202,7 +211,7 @@ export const analyze = internalAction({
           matchSource: remembered ? (rememberedByName.get(normalizeLeafletProductName(offer.productName as string))?.matchType === "variant" ? "rememberedVariant" : "remembered") : match.matchedProductName ? "ai" : null,
         };
       });
-      const resultJson = JSON.stringify({version: 1, store: job.store, source: {name: job.fileName, pageCount: parsed.pageCount}, offers, errors: [], ignoredCount, diagnostics: {requestedModel: LEAFLET_MODEL, modelVersion, trace}});
+      const resultJson = JSON.stringify({version: 1, store: job.store, source: {name: job.fileName, pageCount: parsed.pageCount}, offers, errors: [], ignoredCount, filterStats, diagnostics: {requestedModel: LEAFLET_MODEL, modelVersion, trace}});
       if (resultJson.length > 900000) throw new PublicError("Wynik analizy jest zbyt duży.");
       await ctx.runMutation(internalJobs.update, {id, status: "complete", resultJson});
     } catch (error) {

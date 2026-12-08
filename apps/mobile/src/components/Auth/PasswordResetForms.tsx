@@ -6,22 +6,7 @@ import {useSafeAreaInsets} from "react-native-safe-area-context";
 
 import {authClient} from "@/lib/auth-client";
 import {Text} from "@/components/ui/text";
-
-function getErrorMessage(error: unknown, fallback: string) {
-    if (typeof error === "object" && error !== null) {
-        const details = error as {message?: unknown; status?: unknown};
-
-        if (details.status === 429) {
-            return "Zbyt wiele prób. Spróbuj ponownie później.";
-        }
-
-        if (typeof details.message === "string" && details.message.length > 0) {
-            return details.message;
-        }
-    }
-
-    return fallback;
-}
+import {getAuthErrorMessage} from "@gotujto/shared/data/auth-errors";
 
 function AuthScreen({children}: {children: ReactNode}) {
     const insets = useSafeAreaInsets();
@@ -91,13 +76,13 @@ export function ForgotPasswordForm() {
             });
 
             if (result.error) {
-                setError(getErrorMessage(result.error, "Nie udało się wysłać linku."));
+                setError(getAuthErrorMessage(result.error, "Nie udało się wysłać linku."));
                 return;
             }
 
             setNotice("Jeśli konto z tym adresem istnieje, wysłaliśmy link do ustawienia nowego hasła.");
         } catch (caughtError) {
-            setError(getErrorMessage(caughtError, "Nie udało się wysłać linku."));
+            setError(getAuthErrorMessage(caughtError, "Nie udało się wysłać linku."));
         } finally {
             setIsPending(false);
         }
@@ -174,14 +159,14 @@ export function ResetPasswordForm() {
             const result = await authClient.resetPassword({newPassword, token});
 
             if (result.error) {
-                setError(getErrorMessage(result.error, "Nie udało się ustawić nowego hasła."));
+                setError(getAuthErrorMessage(result.error, "Nie udało się ustawić nowego hasła."));
                 return;
             }
 
             setNotice("Hasło zostało zmienione. Możesz się teraz zalogować.");
             setTimeout(() => router.replace("/login" as never), 1_500);
         } catch (caughtError) {
-            setError(getErrorMessage(caughtError, "Nie udało się ustawić nowego hasła."));
+            setError(getAuthErrorMessage(caughtError, "Nie udało się ustawić nowego hasła."));
         } finally {
             setIsPending(false);
         }

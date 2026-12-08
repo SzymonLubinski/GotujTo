@@ -8,9 +8,10 @@ type DealItem = Extract<ShortItemData, {source: "deals"}>;
 type DealContentProps = {
     item: DealItem;
     onOpenRecipe: () => void;
+    topInset?: number;
 };
 
-export default function DealContent({item, onOpenRecipe}: DealContentProps) {
+export default function DealContent({item, onOpenRecipe, topInset}: DealContentProps) {
     const matchedCount = getGroupCount(item.dealIngredientCount ?? item.matchedGroups);
     const thrift = item.thrift ?? 0;
     const stores = Array.isArray(item.dealStores) ? [...new Set(item.dealStores)] : [];
@@ -37,6 +38,7 @@ export default function DealContent({item, onOpenRecipe}: DealContentProps) {
     return (
         <StandardContent recipe={item.recipe}
                          topContent={topContent}
+                         topInset={topInset}
                          onOpenRecipe={onOpenRecipe}
         />
     );

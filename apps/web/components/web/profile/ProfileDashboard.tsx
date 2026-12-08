@@ -29,6 +29,7 @@ import {
 
 import {api} from "@gotujto/convex/_generated/api";
 import type {Doc, Id} from "@gotujto/convex/_generated/dataModel";
+import {getAuthErrorMessage} from "@gotujto/shared/data/auth-errors";
 import {Button} from "@/components/ui/button";
 import {Card, CardContent, CardDescription, CardHeader, CardTitle} from "@/components/ui/card";
 import {Input} from "@/components/ui/input";
@@ -36,7 +37,6 @@ import {Label} from "@/components/ui/label";
 import {authClient} from "@/lib/auth-client";
 import {uploadAvatar} from "@/lib/cloud/uploadAvatar";
 import RecipeEditor from "@/components/web/recipe-form/RecipeEditor";
-import {AccountDeletionForm} from "@/components/web/profile/AccountDeletionForm";
 import {BlogSubmissionTab} from "@/components/web/profile/BlogSubmissionTab";
 import {deleteRecipeSubmissionAction} from "@/app/actions";
 
@@ -79,7 +79,7 @@ export function ProfileDashboard() {
                 if (!isMounted) return;
 
                 if (result.error) {
-                    setSignOutError(result.error.message ?? "Nie udalo sie wylogowac.");
+                    setSignOutError(getAuthErrorMessage(result.error, "Nie udało się wylogować."));
                     setIsSigningOut(false);
                     return;
                 }
@@ -88,7 +88,7 @@ export function ProfileDashboard() {
             })
             .catch(error => {
                 if (!isMounted) return;
-                setSignOutError(getErrorMessage(error));
+                setSignOutError(getAuthErrorMessage(error, "Nie udało się wylogować."));
                 setIsSigningOut(false);
             });
 
@@ -370,7 +370,6 @@ function SettingsTab({email, image, hasCredentialAccount, isLoadingAuthenticatio
     const [isNotificationPending, startNotificationTransition] = useTransition();
     const [notice, setNotice] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
-    const [showAccountDeletion, setShowAccountDeletion] = useState(false);
 
     function handleEmailChange(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
@@ -404,14 +403,14 @@ function SettingsTab({email, image, hasCredentialAccount, isLoadingAuthenticatio
             })
                 .then(result => {
                     if (result.error) {
-                        setError(getErrorMessage(result.error));
+                        setError(getAuthErrorMessage(result.error, "Nie udało się zmienić hasła."));
                         return;
                     }
 
                     form.reset();
-                    setNotice("Hasło zostalo zmienione. Pozostale sesje zostaly wylogowane.");
+                    setNotice("Hasło zostało zmienione. Pozostałe sesje zostały wylogowane.");
                 })
-                .catch(caughtError => setError(getErrorMessage(caughtError)));
+                .catch(caughtError => setError(getAuthErrorMessage(caughtError, "Nie udało się zmienić hasła.")));
         });
     }
 
@@ -506,13 +505,9 @@ function SettingsTab({email, image, hasCredentialAccount, isLoadingAuthenticatio
                 </CardContent>
             </Card>}
 
-            {isLoadingAuthenticationMethods ? <Button type="button" disabled variant="outline" className="w-full border-white/10 bg-transparent text-zinc-400">
-                <LoaderCircle className="size-4 animate-spin" />
-                Sprawdzanie metod logowania
-            </Button> : showAccountDeletion ? <AccountDeletionForm hasCredentialAccount={hasCredentialAccount} /> : <Button type="button" variant="outline" className="w-full border-red-400/30 bg-red-950/20 text-red-200 hover:bg-red-950/40 hover:text-red-100" onClick={() => setShowAccountDeletion(true)}>
-                <Trash2 className="size-4" />
-                Usuwanie konta
-            </Button>}
+            <Link href="/usun-konto" className="flex w-full items-center justify-center gap-2 rounded-full border border-red-400/30 bg-red-950/20 px-4 py-3 text-sm font-medium text-red-200 hover:bg-red-950/40 hover:text-red-100">
+                <Trash2 className="size-4" /> Usuwanie konta
+            </Link>
 
             {error && <Message kind="error">{error}</Message>}
             {notice && <Message kind="success">{notice}</Message>}
@@ -598,6 +593,7 @@ function RecipeSubmissionTab() {
     const reachedPendingSubmissionLimit = pendingSubmissions.length >= 10;
 
     function handleDelete(submissionId: Id<"recipeSubmissions">) {
+        if (!window.confirm("Usunąć przepis? Jeśli jest opublikowany, zniknie także dla innych użytkowników wraz z komentarzami i ulubionymi.")) return;
         setError(null);
         startTransition(() => {
             void deleteRecipeSubmissionAction(submissionId)
@@ -620,9 +616,9 @@ function RecipeSubmissionTab() {
                 <h3 className="text-lg font-semibold">Twoje zgloszenia</h3>
                 {submissions === undefined ? <div className="mt-4"><LoadingCard /></div> : submissions.length === 0 ? <p className="mt-3 text-sm text-zinc-400">Nie wyslales jeszcze zadnego przepisu.</p> : <div className="mt-4 space-y-3">{submissions.map(submission => {
                     const publishedRecipeId = submission.status === "approved" ? submission.reviewedRecipeId : undefined;
-                    const card = <article className={publishedRecipeId ? "rounded-2xl border border-lime-300/30 bg-zinc-950/90 p-4 transition-colors hover:border-lime-300/60 hover:bg-zinc-900" : "rounded-2xl border border-white/10 bg-zinc-950/90 p-4"}><div className="flex items-start justify-between gap-3"><div><h4 className="font-semibold text-white">{submission.name}</h4><p className="mt-1 text-sm text-zinc-400">{submission.cookingMinutes} min · {submission.servings} porcji</p></div><SubmissionStatus status={submission.status} /></div>{submission.adminNote && <p className="mt-3 rounded-lg bg-white/5 px-3 py-2 text-sm text-zinc-300">{submission.adminNote}</p>}{publishedRecipeId && <p className="mt-3 text-sm font-medium text-lime-300">Zobacz opublikowany przepis →</p>}{submission.status === "pending" && <Button type="button" variant="ghost" size="sm" disabled={isPending} className="mt-3 text-red-300 hover:bg-red-400/10 hover:text-red-200" onClick={() => handleDelete(submission._id)}><Trash2 className="size-3.5" />Usun zgloszenie</Button>}</article>;
+                    const card = <article className={publishedRecipeId ? "rounded-2xl border border-lime-300/30 bg-zinc-950/90 p-4 transition-colors hover:border-lime-300/60 hover:bg-zinc-900" : "rounded-2xl border border-white/10 bg-zinc-950/90 p-4"}><div className="flex items-start justify-between gap-3"><div><h4 className="font-semibold text-white">{submission.name}</h4><p className="mt-1 text-sm text-zinc-400">{submission.cookingMinutes} min · {submission.servings} porcji</p></div><SubmissionStatus status={submission.status} /></div>{submission.adminNote && <p className="mt-3 rounded-lg bg-white/5 px-3 py-2 text-sm text-zinc-300">{submission.adminNote}</p>}{publishedRecipeId && <Link href={`/recipe/${publishedRecipeId}`} className="mt-3 block text-sm font-medium text-lime-300">Zobacz opublikowany przepis →</Link>}<Button type="button" variant="ghost" size="sm" disabled={isPending} className="mt-3 text-red-300 hover:bg-red-400/10 hover:text-red-200" onClick={() => handleDelete(submission._id)}><Trash2 className="size-3.5" />Usuń przepis</Button></article>;
 
-                    return publishedRecipeId ? <Link key={submission._id} href={`/recipe/${publishedRecipeId}`} className="block">{card}</Link> : <div key={submission._id}>{card}</div>;
+                    return <div key={submission._id}>{card}</div>;
                 })}</div>}
             </section>
         </section>
