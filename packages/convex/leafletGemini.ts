@@ -5,7 +5,6 @@ import {stores} from "../shared/data/stableData";
 import {requireAdmin} from "./lib/requireAdmin";
 import {leafletCalendar} from "./lib/leafletDates";
 import {inspectGeminiResponse} from "./lib/leafletGeminiDiagnostics";
-import {retryGemini503} from "./lib/leafletRetry";
 import {filterIgnoredLeafletOffers, normalizeLeafletProductName, resolveLeafletProduct, resolveRememberedProduct} from "./lib/leafletProductMatch";
 import {filterLeafletOffers} from "./lib/leafletOfferFilter";
 import productsCatalog from "./products-catalog.json";
@@ -13,6 +12,9 @@ import productsCatalog from "./products-catalog.json";
 const internalJobs = (internal as any).leafletGemini;
 const MAX_BYTES = 25 * 1024 * 1024;
 const LEAFLET_MODEL = "gemini-flash-lite-latest";
+const GOOGLE_MODELS = [LEAFLET_MODEL, "gemini-2.5-flash", "gemini-3.5-flash"];
+const OPENROUTER_MODEL = "meta/muse-ember-1.1:free";
+const OPENAI_MODEL = "gpt-4.1-mini";
 const MAX_OUTPUT_TOKENS = 65536;
 class PublicError extends Error {}
 
@@ -73,6 +75,7 @@ export const analyze = internalAction({
     let remoteName: string | undefined;
     const trace: string[] = [];
     let modelVersion: string | null = null;
+    let usedModel: string = LEAFLET_MODEL;
     let stage = "przygotowanie";
     async function record(response: Response, label: string, started: number) {
       const diagnostic = await inspectGeminiResponse(response, label, Date.now() - started);
@@ -81,27 +84,30 @@ export const analyze = internalAction({
     }
     const key = process.env.GEMINI_API_KEY;
     try {
-      if (!key) throw new PublicError("Brak konfiguracji GEMINI_API_KEY w Convex.");
       const pdf = await ctx.storage.get(job.storageId);
       if (!pdf || pdf.size < 5 || pdf.size > MAX_BYTES) throw new PublicError("Plik PDF jest niedostępny lub przekracza 25 MB.");
       const signature = new TextDecoder().decode(await pdf.slice(0, 5).arrayBuffer());
       if (signature !== "%PDF-") throw new PublicError("Przesłany plik nie jest plikiem PDF.");
       const base = "https://generativelanguage.googleapis.com";
-      const headers = {"x-goog-api-key": key};
+      const headers = {"x-goog-api-key": key ?? ""};
+      let file: {name?: string; uri?: string; state?: string} | null = null;
+      try {
+      if (!key) throw new Error("Google nie jest skonfigurowane");
       stage = "rozpoczęcie przesyłania PDF";
       let started = Date.now();
       const init = await fetch(`${base}/upload/v1beta/files`, {method: "POST", headers: {...headers, "Content-Type": "application/json", "X-Goog-Upload-Protocol": "resumable", "X-Goog-Upload-Command": "start", "X-Goog-Upload-Header-Content-Length": String(pdf.size), "X-Goog-Upload-Header-Content-Type": "application/pdf"}, body: JSON.stringify({file: {display_name: "Gazetka GotujTo"}})});
       await record(init, "Rozpoczęcie przesyłania PDF", started);
       const url = init.headers.get("x-goog-upload-url");
-      if (!init.ok || !url) throw new PublicError(`Nie udało się rozpocząć przesyłania do Gemini (HTTP ${init.status}).`);
+      if (!init.ok) throw new Error(`Google HTTP ${init.status}`);
+      if (!url) throw new PublicError("Nieprawidłowa odpowiedź przesyłania Gemini.");
       const target = new URL(url);
       if (target.protocol !== "https:" || !(target.hostname === "googleapis.com" || target.hostname.endsWith(".googleapis.com"))) throw new PublicError("Nieprawidłowy adres przesyłania Gemini.");
       stage = "przesyłanie PDF";
       started = Date.now();
       const upload = await fetch(url, {method: "POST", headers: {"Content-Type": "application/pdf", "X-Goog-Upload-Offset": "0", "X-Goog-Upload-Command": "upload, finalize"}, body: pdf});
       await record(upload, "Przesłanie PDF", started);
-      if (!upload.ok) throw new PublicError(`Nie udało się przesłać PDF do Gemini (HTTP ${upload.status}).`);
-      let file = (await upload.json()).file as {name?: string; uri?: string; state?: string};
+      if (!upload.ok) throw new Error(`Google HTTP ${upload.status}`);
+      file = (await upload.json()).file as {name?: string; uri?: string; state?: string};
       if (!file?.name || !/^files\/[a-zA-Z0-9_-]+$/.test(file.name) || !file.uri) throw new PublicError("Nieprawidłowa odpowiedź przesyłania Gemini.");
       remoteName = file.name;
       for (let attempt = 0; file.state === "PROCESSING" && attempt < 15; attempt++) {
@@ -110,12 +116,18 @@ export const analyze = internalAction({
         started = Date.now();
         const check = await fetch(`${base}/v1beta/${remoteName}`, {headers});
         await record(check, "Sprawdzenie PDF", started);
-        if (!check.ok) throw new PublicError(`Nie udało się sprawdzić pliku Gemini (HTTP ${check.status}).`);
+        if (!check.ok) throw new Error(`Google HTTP ${check.status}`);
         file = await check.json();
+        if (!file) throw new Error("Google nie zwróciło danych pliku");
       }
-      if (file.state && file.state !== "ACTIVE") throw new PublicError("Gemini nie zakończyło przygotowania pliku. Spróbuj ponownie później.");
+      if (file.state && file.state !== "ACTIVE") throw new Error("Google nie przygotowało pliku");
       if (!file.uri) throw new PublicError("Gemini nie zwróciło adresu pliku.");
       trace.push("Stan pliku: " + (file.state === "ACTIVE" ? "ACTIVE" : "Google nie podało stanu"));
+      } catch (error) {
+        if (error instanceof PublicError) throw error;
+        trace.push("Przesyłanie do Google niedostępne; przejście do OpenAI.");
+        file = null;
+      }
       const calendar = leafletCalendar(new Date());
       const upcomingDays = calendar.map(day => `${day.weekday}: ${day.date}`).join(", ");
       const prompt = `Przeanalizuj gazetkę ${job.store}. Dzisiaj w Polsce jest ${calendar[0].date} (${calendar[0].weekday}). Najbliższe dni tygodnia, łącznie z dzisiejszym: ${upcomingDays}. Zwróć JSON: {"pageCount": liczba, "offers": [{"page": numer strony od 1, "productName": nazwa produktu spożywczego z gazetki, "dealPrice": liczba PLN lub null, "regularPrice": liczba PLN lub null, "promotionDescription": warunki lub null, "unit": gramatura lub null, "startsAt": data YYYY-MM-DD lub null, "endsAt": data YYYY-MM-DD lub null}]}. Jeśli rok jest podany w gazetce, użyj go. Gdy jest dzień tygodnia bez konkretnej daty lub roku, przyjmij najbliższe nadchodzące wystąpienie tego dnia zgodnie z powyższym kalendarzem. Jeżeli podano dzień i miesiąc bez roku, użyj najbliższej pasującej daty nie wcześniej niż dziś, uwzględniając zmianę roku; jeśli jest też dzień tygodnia, data musi do niego pasować. Dla zakresów dat koniec nie może poprzedzać początku; nie wymyślaj daty końca, jeśli jej nie podano. Jeśli nie potrafisz jednoznacznie wyznaczyć daty, zwróć null. Daty wywnioskowane wymagają sprawdzenia przez administratora. Nie zgaduj cen, nie przypisuj cen innych produktów, pomiń produkty niespożywcze. Ceny z przecinkiem zamień na liczby dziesiętne. Nie traktuj ceny za 100g ani 30-dniowej jako regularnej. Jeśli nie ma dokładnych danych wpisz null.`;
@@ -134,50 +146,107 @@ Nie odrzucaj zwykłych składników potraw tylko dlatego, że są przetworzone: 
       const nullableString = {type: ["string", "null"]};
       const nullableNumber = {type: ["number", "null"]};
       const responseJsonSchema = {type: "object", properties: {pageCount: {type: "integer"}, offers: {type: "array", items: {type: "object", properties: {page: {type: "integer"}, productName: {type: "string"}, matchedProductId: nullableString, dealPrice: nullableNumber, regularPrice: nullableNumber, promotionDescription: nullableString, unit: nullableString, startsAt: nullableString, endsAt: nullableString}, required: ["page", "productName", "matchedProductId", "dealPrice", "regularPrice", "promotionDescription", "unit", "startsAt", "endsAt"]}}}, required: ["pageCount", "offers"]};
-      const generationRequest = JSON.stringify({contents: [{parts: [{text: catalogPrompt}, {file_data: {mime_type: "application/pdf", file_uri: file.uri}}]}], generationConfig: {responseMimeType: "application/json", responseJsonSchema, temperature: 0, maxOutputTokens: MAX_OUTPUT_TOKENS}});
-      async function generate(body: string, label: string) {
-        stage = label;
-        const requestStarted = Date.now();
+      const strictSchema = {...responseJsonSchema, additionalProperties: false, properties: {...responseJsonSchema.properties, offers: {...responseJsonSchema.properties.offers, items: {...responseJsonSchema.properties.offers.items, additionalProperties: false}}}};
+      let parsed: any = null;
+      if (file?.uri) {
+        const generationRequest = JSON.stringify({contents: [{parts: [{text: catalogPrompt}, {file_data: {mime_type: "application/pdf", file_uri: file.uri}}]}], generationConfig: {responseMimeType: "application/json", responseJsonSchema, temperature: 0, maxOutputTokens: MAX_OUTPUT_TOKENS}});
+        for (const model of GOOGLE_MODELS) {
+          usedModel = model;
+          stage = "analiza Google";
+          const started = Date.now();
+          let response: Response;
+          try {
+            response = await fetch(base + "/v1beta/models/" + model + ":generateContent", {method: "POST", headers: {...headers, "Content-Type": "application/json"}, body: generationRequest, signal: AbortSignal.timeout(60000)});
+          } catch {
+            trace.push("Google " + model + ": błąd połączenia");
+            continue;
+          }
+          await record(response, "Generowanie " + model, started);
+          if (!response.ok) {
+            if (response.status === 404 || response.status === 429 || response.status >= 500) continue;
+            throw new PublicError(`Analiza Google nie powiodła się (HTTP ${response.status}). Sprawdź konfigurację API.`);
+          }
+          const data = await response.json();
+          if (data.candidates?.[0]?.finishReason === "MAX_TOKENS") throw new PublicError("Odpowiedź osiągnęła limit długości. Podziel gazetkę na mniejsze części; nie zapisano niepełnego wyniku.");
+          if (data.candidates?.[0]?.finishReason !== "STOP") throw new PublicError("Google nie zakończyło pełnej odpowiedzi; wynik może być niekompletny.");
+          parsed = JSON.parse(data.candidates[0].content.parts.map((part: {text?: string}) => part.text || "").join(""));
+          break;
+        }
+      }
+      if (!parsed) {
+        const openRouterKey = process.env.OPENROUTER_API_KEY;
+        if (openRouterKey) {
+          stage = "analiza OpenRouter";
+          usedModel = OPENROUTER_MODEL;
+          let failureReason = "błąd połączenia lub przekroczenie czasu oczekiwania";
+          try {
+            const pdfUrl = await ctx.storage.getUrl(job.storageId);
+            if (!pdfUrl) { failureReason = "nie udało się udostępnić PDF"; throw new Error(); }
+            const started = Date.now();
+            const response = await fetch("https://openrouter.ai/api/v1/responses", {
+              method: "POST",
+              headers: {"Authorization": "Bearer " + openRouterKey, "Content-Type": "application/json"},
+              signal: AbortSignal.timeout(120000),
+              body: JSON.stringify({
+                model: OPENROUTER_MODEL,
+                max_output_tokens: 32768,
+                input: [{role: "user", content: [{type: "input_text", text: catalogPrompt}, {type: "input_file", filename: "gazetka.pdf", file_url: pdfUrl}]}],
+                text: {format: {type: "json_schema", name: "leaflet_offers", strict: true, schema: strictSchema}},
+                plugins: [{id: "file-parser", pdf: {engine: "native"}}],
+              }),
+            });
+            trace.push("OpenRouter " + OPENROUTER_MODEL + ": HTTP " + response.status + "; czas " + (Date.now() - started) + " ms");
+            failureReason = "żądanie zostało odrzucone przez OpenRouter";
+            if (!response.ok) throw new Error();
+            const data = await response.json();
+            failureReason = "niepełna lub nieprawidłowa odpowiedź";
+            if (data.status !== "completed") throw new Error();
+            const parts = Array.isArray(data.output) ? data.output.flatMap((item: any) => Array.isArray(item.content) ? item.content : []) : [];
+            const outputText = parts.filter((part: any) => part.type === "output_text" && typeof part.text === "string").map((part: any) => part.text).join("");
+            const candidate = JSON.parse(outputText);
+            if (!Number.isInteger(candidate?.pageCount) || candidate.pageCount < 1 || !Array.isArray(candidate.offers)) throw new Error();
+            if (candidate.offers.length === 0) { failureReason = "model nie zwrócił żadnych ofert"; throw new Error(); }
+            parsed = candidate;
+            modelVersion = typeof data.model === "string" && /^[a-zA-Z0-9._:/-]{1,120}$/.test(data.model) ? data.model : OPENROUTER_MODEL;
+          } catch {
+            trace.push("OpenRouter: " + failureReason + "; próba OpenAI.");
+          }
+        } else {
+          trace.push("OpenRouter nie jest skonfigurowany; próba OpenAI.");
+        }
+      }
+      if (!parsed) {
+        stage = "analiza OpenAI";
+        usedModel = OPENAI_MODEL;
+        const openAiKey = process.env.OPENAI_API_KEY;
+        if (!openAiKey) throw new PublicError("Modele Google są niedostępne, a OpenAI nie jest skonfigurowane. Dodaj OPENAI_API_KEY w Convex.");
+        const pdfUrl = await ctx.storage.getUrl(job.storageId);
+        if (!pdfUrl) throw new PublicError("Nie udało się udostępnić PDF do analizy OpenAI.");
+        const started = Date.now();
+        let response: Response;
         try {
-          const trial = await fetch(base + "/v1beta/models/" + LEAFLET_MODEL + ":generateContent", {method: "POST", headers: {...headers, "Content-Type": "application/json"}, body});
-          await record(trial, label, requestStarted);
-          return trial;
-        } catch {
-          trace.push(label + ": błąd połączenia; czas " + (Date.now() - requestStarted) + " ms");
-          throw new PublicError("Nie udało się połączyć z Gemini podczas generowania.");
-        }
-      }
-      const response = await retryGemini503(
-        attempt => generate(generationRequest, "Generowanie " + MAX_OUTPUT_TOKENS + (attempt ? ", ponowienie " + attempt : "")),
-        delay => new Promise(resolve => setTimeout(resolve, delay)),
-      );
-      if (!response.ok) {
-        if (response.status === 404) {
-          // Compare the exact generation endpoint with and without a file, and check
-          // file metadata. Report only status codes, never file URLs or credentials.
-          const fileCheck = await fetch(`${base}/v1beta/${remoteName}`, {headers});
-          const textCheck = await fetch(`${base}/v1beta/models/${LEAFLET_MODEL}:generateContent`, {
-            method: "POST", headers: {...headers, "Content-Type": "application/json"},
-            body: JSON.stringify({contents: [{parts: [{text: "Napisz OK."}]}], generationConfig: {maxOutputTokens: 8}}),
+          response = await fetch("https://api.openai.com/v1/responses", {
+            method: "POST",
+            headers: {"Authorization": "Bearer " + openAiKey, "Content-Type": "application/json"},
+            signal: AbortSignal.timeout(180000),
+            body: JSON.stringify({model: OPENAI_MODEL, store: false, max_output_tokens: 32768, input: [{role: "user", content: [{type: "input_text", text: catalogPrompt}, {type: "input_file", file_url: pdfUrl}]}], text: {format: {type: "json_schema", name: "leaflet_offers", strict: true, schema: strictSchema}}}),
           });
-          const catalog = await fetch(`${base}/v1beta/models?pageSize=100`, {headers});
-          const catalogData = catalog.ok ? await catalog.json() : null;
-          const names = Array.isArray(catalogData?.models)
-            ? catalogData.models.filter((m: {name?: string; supportedGenerationMethods?: string[]}) =>
-                /^models\/gemini-[a-z0-9.-]+$/.test(m.name || "") && m.supportedGenerationMethods?.includes("generateContent"))
-                .map((m: {name: string}) => m.name.replace("models/", "")).slice(0, 12)
-            : [];
-          const modelNames = names.length ? names.join(", ") : `brak w pierwszej stronie katalogu (HTTP ${catalog.status})`;
-          throw new PublicError(`Gemini HTTP 404: kontrola pliku HTTP ${fileCheck.status}, próba tekstowa HTTP ${textCheck.status}. Modele dostępne do generateContent: ${modelNames}.`);
+        } catch {
+          trace.push("OpenAI: błąd połączenia");
+          throw new PublicError("Nie udało się połączyć z OpenAI po nieudanych próbach Google.");
         }
-        if (response.status === 503) throw new PublicError("Gemini jest chwilowo niedostępne. Wszystkie próby analizy zakończyły się HTTP 503; spróbuj później.");
-        if (!response.ok) throw new PublicError(`Analiza Gemini nie powiodła się (HTTP ${response.status}). Sprawdź konfigurację i limity API.`);
+        trace.push("OpenAI " + OPENAI_MODEL + ": HTTP " + response.status + "; czas " + (Date.now() - started) + " ms");
+        if (!response.ok) throw new PublicError(`Analiza OpenAI nie powiodła się (HTTP ${response.status}). Sprawdź dostęp do API, środki i limit wydatków.`);
+        const data = await response.json();
+        if (data.status !== "completed") throw new PublicError("OpenAI nie zakończyło pełnej odpowiedzi. Podziel gazetkę na mniejsze części i spróbuj ponownie.");
+        const parts = Array.isArray(data.output) ? data.output.flatMap((item: any) => Array.isArray(item.content) ? item.content : []) : [];
+        const outputText = parts.filter((part: any) => part.type === "output_text" && typeof part.text === "string").map((part: any) => part.text).join("");
+        if (!outputText) throw new PublicError("OpenAI nie zwróciło wyniku analizy.");
+        try { parsed = JSON.parse(outputText); }
+        catch { throw new PublicError("OpenAI zwróciło nieprawidłowy wynik analizy."); }
+        modelVersion = OPENAI_MODEL;
       }
-      const data = await response.json();
-      if (data.candidates?.[0]?.finishReason === "MAX_TOKENS") throw new PublicError("Odpowiedź Gemini osiągnęła limit długości. Podziel gazetkę na mniejsze części i spróbuj ponownie; nie zapisano niepełnego wyniku.");
-      if (data.candidates?.[0]?.finishReason !== "STOP") throw new PublicError("Gemini nie zakończyło pełnej odpowiedzi; wynik może być niekompletny.");
-      const parsed = JSON.parse(data.candidates[0].content.parts.map((part: {text?: string}) => part.text || "").join(""));
-      if (!Array.isArray(parsed.offers) || !Number.isInteger(parsed.pageCount) || parsed.pageCount < 1) throw new PublicError("Gemini zwróciło nieprawidłowy wynik.");
+      if (!Array.isArray(parsed.offers) || !Number.isInteger(parsed.pageCount) || parsed.pageCount < 1) throw new PublicError("AI zwróciło nieprawidłowy wynik.");
       const allNormalizedNames = [...new Set<string>(parsed.offers
         .map((offer: Record<string, unknown>) => typeof offer.productName === "string" ? normalizeLeafletProductName(offer.productName) : "")
         .filter((name: string) => !!name && name.length <= 300))];
@@ -211,12 +280,12 @@ Nie odrzucaj zwykłych składników potraw tylko dlatego, że są przetworzone: 
           matchSource: remembered ? (rememberedByName.get(normalizeLeafletProductName(offer.productName as string))?.matchType === "variant" ? "rememberedVariant" : "remembered") : match.matchedProductName ? "ai" : null,
         };
       });
-      const resultJson = JSON.stringify({version: 1, store: job.store, source: {name: job.fileName, pageCount: parsed.pageCount}, offers, errors: [], ignoredCount, filterStats, diagnostics: {requestedModel: LEAFLET_MODEL, modelVersion, trace}});
+      const resultJson = JSON.stringify({version: 1, store: job.store, source: {name: job.fileName, pageCount: parsed.pageCount}, offers, errors: [], ignoredCount, filterStats, diagnostics: {requestedModel: usedModel, modelVersion, trace}});
       if (resultJson.length > 900000) throw new PublicError("Wynik analizy jest zbyt duży.");
       await ctx.runMutation(internalJobs.update, {id, status: "complete", resultJson});
     } catch (error) {
-      const message = error instanceof PublicError ? error.message : "Błąd analizy lub komunikacji z Gemini.";
-      const details = ["Model: " + LEAFLET_MODEL, "Etap: " + stage, ...trace];
+      const message = error instanceof PublicError ? error.message : "Błąd analizy lub komunikacji z usługą AI.";
+      const details = ["Model: " + usedModel, "Etap: " + stage, ...trace];
       await ctx.runMutation(internalJobs.update, {id, status: "failed", error: message + "\n\nDiagnostyka:\n" + details.join("\n")});
     } finally {
       if (remoteName && key) { try { await fetch(`https://generativelanguage.googleapis.com/v1beta/${remoteName}`, {method: "DELETE", headers: {"x-goog-api-key": key}}); } catch { /* Provider also expires uploaded files. */ } }

@@ -94,7 +94,7 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
                 setJobStatus(job.status)
                 if (job.status === "complete") {
                     const parsed = resultSchema.safeParse(JSON.parse(job.resultJson || ""))
-                    if (!parsed.success) throw new Error("Gemini zwróciło dane w nieprawidłowym formacie. Nie zapisano promocji.")
+                    if (!parsed.success) throw new Error("AI zwróciło dane w nieprawidłowym formacie. Nie zapisano promocji.")
                     setResult(parsed.data)
                     setMatchSyncError(false)
                     setPreviewPage(parsed.data.offers[0]?.page ?? 1)
@@ -234,13 +234,19 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
 
             {ignoreMessage && <p role="status" className="rounded-lg bg-lime-500/10 px-3 py-2 text-sm text-lime-500">{ignoreMessage}</p>}
             {ignoreError && <p role="alert" className="text-sm text-destructive">{ignoreError}</p>}
-            {error && <p role="alert" className="whitespace-pre-wrap text-sm text-destructive">{error}</p>}
+            {error && <div role="alert" className="space-y-2 rounded-xl border border-destructive/50 p-3 text-sm">
+                <p className="whitespace-pre-wrap text-destructive">{error.split("\n\nDiagnostyka:\n")[0]}</p>
+                {error.includes("\n\nDiagnostyka:\n") && <details className="rounded-lg border p-3">
+                    <summary className="cursor-pointer font-medium">Szczegóły błędu i diagnostyka</summary>
+                    <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words text-xs text-muted-foreground">{error.slice(error.indexOf("\n\nDiagnostyka:\n") + "\n\nDiagnostyka:\n".length)}</pre>
+                </details>}
+            </div>}
 
             {result && <div className="space-y-4">
                 {result.diagnostics && <details className="rounded-xl border p-3 text-sm">
-                    <summary className="cursor-pointer font-medium">Diagnostyka Gemini</summary>
+                    <summary className="cursor-pointer font-medium">Diagnostyka analizy</summary>
                     <p>Model żądany: {result.diagnostics.requestedModel}</p>
-                    <p>Wersja modelu: {result.diagnostics.modelVersion ?? "Google nie podało"}</p>
+                    <p>Wersja modelu: {result.diagnostics.modelVersion ?? "Nie podano"}</p>
                     {result.diagnostics.trace.map((line, i) => <p key={i}>{line}</p>)}
                 </details>}
                 <div className="flex flex-wrap items-end justify-between gap-3">
