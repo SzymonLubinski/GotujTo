@@ -24,6 +24,18 @@ class PublicError extends Error {}
 async function providerErrorDetail(response: Response, provider: "OpenAI" | "OpenRouter"): Promise<string> {
   try {
     const data = await response.clone().json();
+    if (provider === "OpenRouter") {
+      const source = data?.error?.metadata?.limit_source;
+      const reasons: Record<string, string> = {
+        openrouter_key_limit: "osiągnięty limit klucza API",
+        openrouter_credits: "wyczerpane środki konta",
+        openrouter_in_flight_budget: "chwilowo zajęty limit równoległych żądań",
+        openrouter_free_tier_per_minute: "osiągnięty minutowy limit darmowych modeli",
+        openrouter_free_tier_daily: "osiągnięty dzienny limit darmowych modeli",
+        upstream_provider_shared_pool: "limit dostawcy modelu",
+      };
+      if (typeof source === "string" && Object.hasOwn(reasons, source)) return `${provider}: ${reasons[source]} (${source})`;
+    }
     const code = data?.error?.code;
     const knownCodes = ["insufficient_quota", "credit_balance_exhausted", "api_key_spend_limit_exceeded", "project_spend_limit_exceeded", "organization_spend_limit_exceeded", "organization_usage_limit_exceeded", "rate_limit_exceeded", "model_not_found", "invalid_api_key"];
     if (typeof code === "string" && knownCodes.includes(code)) return `${provider}: kod ${code}`;
@@ -127,11 +139,13 @@ Nie odrzucaj zwykłych składników potraw tylko dlatego, że są przetworzone: 
           usedModel = model;
           stage = "analiza Google";
           const started = Date.now();
+          const timeoutMs = model === LEAFLET_MODEL ? 90000 : 60000;
           let response: Response;
           try {
-            response = await fetch(base + "/v1beta/models/" + model + ":generateContent", {method: "POST", headers: {...headers, "Content-Type": "application/json"}, body: generationRequest, signal: AbortSignal.timeout(60000)});
-          } catch {
-            trace.push("Google " + model + ": błąd połączenia lub przekroczenie limitu czasu 60 s");
+            response = await fetch(base + "/v1beta/models/" + model + ":generateContent", {method: "POST", headers: {...headers, "Content-Type": "application/json"}, body: generationRequest, signal: AbortSignal.timeout(timeoutMs)});
+          } catch (error) {
+            const timeout = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
+            trace.push("Google " + model + (timeout ? ": przekroczono limit czasu " + timeoutMs / 1000 + " s" : ": błąd połączenia"));
             continue;
           }
           await record(response, "Generowanie " + model, started);

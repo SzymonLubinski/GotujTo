@@ -54,5 +54,7 @@ export const getInternal = internalQuery({
 // Keep already scheduled jobs working after deployment moves analysis to Node.js.
 export const analyze = internalAction({
   args: {id: v.id("leafletAnalysisJobs")},
-  handler: async (ctx, {id}) => ctx.runAction((internal as any).leafletAnalyze.analyze, {id}),
+  handler: async (ctx, {id}): Promise<void> => {
+    await ctx.runAction((internal as any).leafletAnalyze.analyze, {id});
+  },
 });

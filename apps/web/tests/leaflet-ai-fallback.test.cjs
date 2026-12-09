@@ -158,6 +158,19 @@ test("błędy wszystkich dostawców zapisują diagnostykę bez danych żądań",
   assert.doesNotMatch(update.error, /example\.test|Bearer|confidential details/);
 });
 
+test("diagnostyka rozpoznaje źródło limitu OpenRouter bez ujawniania danych odpowiedzi", async () => {
+  const fallbackFetch = mockFetch({}, []);
+  const handler = loadAction((url, options) => {
+    if (url === "https://openrouter.ai/api/v1/responses") return Response.json({error: {code: 402, message: "private details", metadata: {limit_source: "openrouter_key_limit"}}}, {status: 402});
+    if (url === "https://api.openai.com/v1/responses") return Response.json({error: {code: "credit_balance_exhausted"}}, {status: 429});
+    return fallbackFetch(url, options);
+  }, true);
+  const ctx = makeContext();
+  await handler(ctx, {id: "job"});
+  assert.match(ctx.updates.at(-1).error, /osiągnięty limit klucza API \(openrouter_key_limit\)/);
+  assert.doesNotMatch(ctx.updates.at(-1).error, /private details/);
+});
+
 test("analiza przyjmuje gazetkę 40 MiB, a odrzuca plik powyżej 45 MiB", async () => {
   for (const [size, expected] of [[40 * 1024 * 1024, "complete"], [45 * 1024 * 1024 + 1, "failed"]]) {
     const handler = loadAction(async (url, options) => {
