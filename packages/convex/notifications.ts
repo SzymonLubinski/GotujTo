@@ -305,7 +305,7 @@ export const sendPromotionNewsletter = internalAction({
             const recipeUrl = `https://gotujto.com/recipe/${item.recipe._id}`;
             const imageUrl = item.recipe.images[0];
             const savings = item.thrift > 0
-                ? `<p style="margin:0 0 8px;color:#65a30d;font-weight:700">Taniej do ${escapeHtml(formatSavings(item.thrift))}!</p>`
+                ? `<p style="margin:0 0 8px;color:#65a30d;font-weight:700">Taniej do ok. ${escapeHtml(formatSavings(item.thrift))}!</p>`
                 : "";
             const image = imageUrl
                 ? `<img src="${escapeHtml(imageUrl)}" alt="${escapeHtml(item.recipe.name)}" width="560" style="display:block;width:100%;max-width:560px;height:180px;object-fit:cover;border-radius:12px;margin:0 0 14px" />`
@@ -314,7 +314,7 @@ export const sendPromotionNewsletter = internalAction({
             return `<li style="list-style:none;margin:0 0 20px;padding:18px;border:1px solid #e4e4e7;border-radius:16px">${image}<a href="${recipeUrl}" style="color:#18181b;font-size:18px;font-weight:700;text-decoration:none">${escapeHtml(item.recipe.name)}</a><p style="margin:10px 0 8px;color:#52525b">W promocji: ${item.dealIngredientCount} ${getIngredientLabel(item.dealIngredientCount)}</p>${savings}<a href="${recipeUrl}" style="color:#65a30d;font-weight:700">Zobacz przepis</a></li>`;
         }).join("");
         const textRecipes = highlights.map(item => {
-            const savings = item.thrift > 0 ? `, Taniej do ${formatSavings(item.thrift)}!` : "";
+            const savings = item.thrift > 0 ? `, Taniej do ok. ${formatSavings(item.thrift)}!` : "";
             return `- ${item.recipe.name} (W promocji: ${item.dealIngredientCount} ${getIngredientLabel(item.dealIngredientCount)}${savings})\n  https://gotujto.com/recipe/${item.recipe._id}`;
         }).join("\n");
         const results = await Promise.allSettled(recipientIds.map(async recipientId => {

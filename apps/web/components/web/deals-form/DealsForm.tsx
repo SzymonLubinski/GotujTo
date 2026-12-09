@@ -101,7 +101,7 @@ export default function DealsForm() {
             store: result.store,
             dealPrice: offer.dealPrice ?? undefined,
             regularPrice: offer.regularPrice ?? undefined,
-            promotionDescription: "",
+            promotionDescription: offer.promotionDescription ?? "",
             startsAt: offer.startsAt ? `${offer.startsAt}T00:00` : "",
             endsAt: offer.endsAt ? `${offer.endsAt}T00:00` : "",
         }))

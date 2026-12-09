@@ -109,16 +109,16 @@ export const analyze = internalAction({
       const catalogPrompt = `Przeanalizuj gazetkę sklepu ${job.store}. Dziś w Polsce: ${calendar[0].date} (${calendar[0].weekday}); najbliższe dni: ${upcomingDays}.
 Przejrzyj kolejno wszystkie strony pliku, również gęsto wypełnione ofertami. Zwróć wszystkie pasujące oferty, nie wybór przykładów. pageCount to łączna liczba stron PDF.
 Wybieraj spożywcze składniki posiłków. Pomiń alkohol; gotowe dania (pizza, lasagne, zupki chińskie), pączki, gotowe ciasta (makowiec, sernik, babka, piernik, zawijaniec z orzechami), słodycze, batony, wafelki, chipsy i chrupki; chleb i bułki; jogurty i serki Danio; kawę, herbatę, colę, Sprite i Fantę; kosmetyki, środki higieny i czyszczące. Zwykłe składniki, np. mleko, masło, śmietana, sery do gotowania, mąka i konserwy, są dozwolone.
-Pomiń oferty bez wyraźnej ceny regularnej, również „Super cena”. Cena z ostatnich 30 dni, inna promocja ani cena jednostkowa nie są ceną regularną, chyba że wyraźnie oznaczono ją jako regularną cenę tego produktu. Nie zgaduj cen ani nie przypisuj cen innych produktów. Duplikaty tej samej nazwy i ceny promocyjnej zwróć raz.
+Uwzględnij ofertę z ceną regularną albo z jednoznacznym rabatem procentowym dla podanej ceny produktu. Pomiń „Super cena” bez ceny regularnej. Cena z ostatnich 30 dni, inna promocja ani cena jednostkowa nie są ceną regularną, chyba że wyraźnie oznaczono ją jako regularną cenę tego produktu. Nie zgaduj cen ani nie przypisuj cen innych produktów. Duplikaty tej samej nazwy i ceny promocyjnej zwróć raz.
 leafletStartsAt i leafletEndsAt to zakres całej gazetki z pierwszej strony. Dla oferty h=true oznacza własny termin na stronie lub przy ofercie; h=false tylko gdy jednoznacznie go nie ma. W s i e wpisz tylko własne daty oferty, nie daty całej gazetki.
 Daty podawaj YYYY-MM-DD; bez pewności zwróć null. Użyj podanego roku, a gdy go brak, ustal go z kontekstu, uwzględniając, że gazetka mogła zacząć się przed dzisiaj. Dzień tygodnia bez daty oznacza najbliższe nadchodzące wystąpienie według kalendarza powyżej. Koniec nie może poprzedzać początku; nie wymyślaj daty końca.
-Pola każdej oferty: p=numer strony od 1; n=nazwa z gazetki; m=dokładna nazwa z katalogu lub null bez jednoznacznego dopasowania; d=cena promocyjna PLN; r=cena regularna PLN; db=jednostka ceny d; rb=jednostka ceny r; c=warunki promocji; u=gramatura; s=data początku własnego terminu; e=data końca; h=czy oferta ma własny termin. Nieznane wartości to null, z wyjątkiem h.
+Pola każdej oferty: p=numer strony od 1; n=nazwa z gazetki; m=dokładna nazwa z katalogu lub null bez jednoznacznego dopasowania; d=cena promocyjna PLN; r=cena regularna PLN z gazetki lub null; pct=procent rabatu liczony od ceny regularnej do podanej ceny d lub null; db=jednostka ceny d; rb=jednostka ceny r; c=warunki promocji i informacja o procencie rabatu; u=gramatura; s=data początku własnego terminu; e=data końca; h=czy oferta ma własny termin. Nieznane wartości to null, z wyjątkiem h. Nie wyliczaj ceny r. pct podaj tylko, gdy procent jednoznacznie dotyczy ceny d za tę samą ilość produktu, np. „57% taniej”; dla rabatu „do”, na drugi produkt, z różnych progów lub innej niepewnej podstawy podaj null. Zapisz w c wymogi karty, aplikacji i liczby sztuk.
 Ceny podaj jako liczby dokładnie z gazetki, bez przeliczania. db i rb oceniaj osobno: „100g” tylko dla ceny za 100 g, „kg” za 1 kg, „other” dla innej wyraźnej jednostki, null gdy brak pewności. Cena całego opakowania 100 g nie jest automatycznie ceną za 100 g.
 Katalog nazw: ` + JSON.stringify(unambiguousNames);
       const nullableString = {type: ["string", "null"]};
       const nullableNumber = {type: ["number", "null"]};
       const priceBasis = {type: ["string", "null"], enum: ["100g", "kg", "other", null]};
-      const responseJsonSchema = {type: "object", properties: {pageCount: {type: "integer"}, leafletStartsAt: nullableString, leafletEndsAt: nullableString, offers: {type: "array", items: {type: "object", properties: {p: {type: "integer"}, n: {type: "string"}, m: nullableString, d: nullableNumber, r: nullableNumber, db: priceBasis, rb: priceBasis, c: nullableString, u: nullableString, s: nullableString, e: nullableString, h: {type: "boolean"}}, required: ["p", "n", "m", "d", "r", "db", "rb", "c", "u", "s", "e", "h"]}}}, required: ["pageCount", "leafletStartsAt", "leafletEndsAt", "offers"]};
+      const responseJsonSchema = {type: "object", properties: {pageCount: {type: "integer"}, leafletStartsAt: nullableString, leafletEndsAt: nullableString, offers: {type: "array", items: {type: "object", properties: {p: {type: "integer"}, n: {type: "string"}, m: nullableString, d: nullableNumber, r: nullableNumber, pct: nullableNumber, db: priceBasis, rb: priceBasis, c: nullableString, u: nullableString, s: nullableString, e: nullableString, h: {type: "boolean"}}, required: ["p", "n", "m", "d", "r", "pct", "db", "rb", "c", "u", "s", "e", "h"]}}}, required: ["pageCount", "leafletStartsAt", "leafletEndsAt", "offers"]};
       let parsed: any = null;
       async function generateGoogle(model: string, generationKey: string, uploaded: GoogleFile, label: string, timeoutMs: number): Promise<any | null> {
         usedModel = model;
@@ -178,11 +178,11 @@ Katalog nazw: ` + JSON.stringify(unambiguousNames);
           result.offers = result.offers.map((offer: any) => {
             if (!offer || !Number.isInteger(offer.p) || offer.p < 1 || offer.p > result.pageCount ||
                 typeof offer.n !== "string" || !offer.n.trim() || !nullableText(offer.m) ||
-                !nullablePrice(offer.d) || !nullablePrice(offer.r) || !validBasis(offer.db) || !validBasis(offer.rb) ||
+                !nullablePrice(offer.d) || !nullablePrice(offer.r) || !nullablePrice(offer.pct) || !validBasis(offer.db) || !validBasis(offer.rb) ||
                 !nullableText(offer.c) || !nullableText(offer.u) || !nullableText(offer.s) || !nullableText(offer.e) ||
                 typeof offer.h !== "boolean") throw new Error("invalid offer");
             return {page: offer.p, productName: offer.n, matchedProductName: offer.m, dealPrice: offer.d,
-              regularPrice: offer.r, dealPriceBasis: offer.db, regularPriceBasis: offer.rb,
+              regularPrice: offer.r, discountPercent: offer.pct, dealPriceBasis: offer.db, regularPriceBasis: offer.rb,
               promotionDescription: offer.c, unit: offer.u, startsAt: offer.s, endsAt: offer.e, hasOwnDate: offer.h};
           });
           await finish("success", diagnostic + "; ofert: " + result.offers.length);
@@ -217,7 +217,7 @@ Katalog nazw: ` + JSON.stringify(unambiguousNames);
       trace.push(`Wynik AI: ${parsed.offers.length} ofert przed filtrowaniem; liczba stron według AI: ${parsed.pageCount}; strony z ofertami: ${pagesWithOffers.size}. Brak ofert na stronie nie dowodzi jej pominięcia.`);
       const pageNumbers = [...pagesWithOffers].sort((a, b) => a - b);
       if (pageNumbers.length) trace.push(`Numery stron z ofertami według AI: ${pageNumbers.slice(0, 60).join(", ")}${pageNumbers.length > 60 ? " (lista skrócona)" : ""}.`);
-      trace.push(`Po filtrowaniu: ${activeOffers.length} ofert; ignorowane ręcznie: ${ignoredCount}; wykluczone produkty: ${filterStats.excluded}; brak ceny regularnej: ${filterStats.missingRegularPrice}; duplikaty: ${filterStats.duplicates}.`);
+      trace.push(`Po filtrowaniu: ${activeOffers.length} ofert; ignorowane ręcznie: ${ignoredCount}; wykluczone produkty: ${filterStats.excluded}; brak ceny regularnej lub możliwości jej oszacowania: ${filterStats.missingRegularPrice}; duplikaty: ${filterStats.duplicates}.`);
       const proposedIds = [...new Set<string>(activeOffers
         .map((offer: Record<string, unknown>) => catalogProductIdForName(offer.matchedProductName, catalogNames))
         .filter((id: unknown): id is string => typeof id === "string" && catalogById.has(id)))];
@@ -243,7 +243,7 @@ Katalog nazw: ` + JSON.stringify(unambiguousNames);
           matchSource: remembered ? (rememberedByName.get(normalizeLeafletProductName(offer.productName as string))?.matchType === "variant" ? "rememberedVariant" : "remembered") : match.matchedProductName ? "ai" : null,
         };
       });
-      const resultJson = JSON.stringify({version: 1, store: job.store, source: {name: job.fileName, pageCount: parsed.pageCount}, offers, errors: [], ignoredCount, filterStats, diagnostics: {requestedModel: usedModel, modelVersion, trace: trace.slice(-30)}});
+      const resultJson = JSON.stringify({version: 1, store: job.store, source: {name: job.fileName, pageCount: parsed.pageCount}, offers, errors: [], ignoredCount, filterStats, diagnostics: {requestedModel: usedModel, modelVersion, pagesWithOffers: pagesWithOffers.size, trace: trace.slice(-30)}});
       if (resultJson.length > 900000) throw new PublicError("Wynik analizy jest zbyt duży.");
       for (const entry of models) if (entry.status === "waiting") entry.status = "skipped";
       stage = "analiza zakończona";

@@ -52,3 +52,36 @@ test("ostrzega gdy przeliczana cena może mieć inną jednostkę niż druga cena
   assert.equal(offer.regularPrice, 5);
   assert.match(offer.warnings[0], /różnych ilości/);
 });
+
+test("szacuje cenę regularną z procentu i zachowuje warunki promocji", () => {
+  const [offer] = normalizeLeafletOffers([{
+    productName: "Banany", dealPrice: 2.99, regularPrice: null, discountPercent: 57,
+    dealPriceBasis: "kg", promotionDescription: "Tylko z aplikacją, 57% taniej",
+  }], null, null);
+  assert.equal(offer.regularPrice, 6.95);
+  assert.equal(Math.round((offer.regularPrice - offer.dealPrice) * 100) / 100, 3.96);
+  assert.match(offer.promotionDescription, /Tylko z aplikacją/);
+  assert.match(offer.promotionDescription, /szacowana z rabatu 57%/);
+  assert.match(offer.warnings[0], /przybliżone/);
+});
+
+test("nie szacuje ceny dla niejednoznacznych rabatów ani Super ceny", () => {
+  const inputs = [
+    {productName: "Mleko", dealPrice: 2.99, regularPrice: null, discountPercent: 57, promotionDescription: "Do 57% taniej"},
+    {productName: "Mleko", dealPrice: 2.99, regularPrice: null, discountPercent: 57, promotionDescription: "Drugi produkt 57% taniej"},
+    {productName: "Mleko", dealPrice: 2.99, regularPrice: null, discountPercent: 57, promotionDescription: "Super cena"},
+    {productName: "Mleko", dealPrice: 2.99, regularPrice: null, discountPercent: 100},
+    {productName: "Mleko", dealPrice: 0.01, regularPrice: null, discountPercent: 1},
+    {productName: "Mleko", dealPrice: 2.99, regularPrice: 5, discountPercent: 57},
+  ];
+  const results = normalizeLeafletOffers(inputs, null, null);
+  assert.deepEqual(results.map(offer => offer.regularPrice), [null, null, null, null, null, 5]);
+});
+
+test("szacuje cenę po przeliczeniu jednostki 100 g na kilogram", () => {
+  const [offer] = normalizeLeafletOffers([{
+    dealPrice: 1, regularPrice: null, discountPercent: 50, dealPriceBasis: "100g",
+  }], null, null);
+  assert.equal(offer.dealPrice, 10);
+  assert.equal(offer.regularPrice, 20);
+});

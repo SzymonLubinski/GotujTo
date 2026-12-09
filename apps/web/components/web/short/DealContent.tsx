@@ -33,7 +33,7 @@ export default function DealContent({
                 <div className="rounded-2xl border border-white/15 bg-black/65 p-3.5 shadow-xl backdrop-blur-sm">
                     {thrift > 0 && (
                         <p className="text-lg font-bold text-lime-300">
-                            Taniej do {formatSavings(thrift)}!
+                            Taniej do ok. {formatSavings(thrift)}!
                         </p>
                     )}
                     <div className={thrift > 0 ? "mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-white/90" : "flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-white/90"}>

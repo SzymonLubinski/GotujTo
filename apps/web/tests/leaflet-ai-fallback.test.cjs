@@ -9,7 +9,7 @@ const matchCode = ts.transpileModule(matchSource, {compilerOptions: {module: ts.
 const productMatch = {};
 new Function("exports", matchCode)(productMatch);
 
-function loadAction(fetchMock, usePaidKey = false, filterOffers = offers => ({offers, counts: {excluded: 0, missingRegularPrice: 0, duplicates: 0}})) {
+function loadAction(fetchMock, usePaidKey = false, filterOffers = offers => ({offers, counts: {excluded: 0, missingRegularPrice: 0, duplicates: 0}}), normalizeOffers = offers => offers) {
   const source = fs.readFileSync(path.join(__dirname, "../../../packages/convex/leafletAnalyze.ts"), "utf8");
   const code = ts.transpileModule(source, {compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true}}).outputText;
   const identity = value => value;
@@ -25,7 +25,7 @@ function loadAction(fetchMock, usePaidKey = false, filterOffers = offers => ({of
     "./lib/leafletGeminiDiagnostics": {inspectGeminiResponse: async response => ({line: `HTTP ${response.status}`, modelVersion: null})},
     "./lib/leafletProductMatch": productMatch,
     "./lib/leafletOfferFilter": {filterLeafletOffers: filterOffers},
-    "./lib/leafletNormalization": {normalizeLeafletOffers: offers => offers},
+    "./lib/leafletNormalization": {normalizeLeafletOffers: normalizeOffers},
     "./lib/leafletLimits": {MAX_LEAFLET_BYTES: 45 * 1024 * 1024},
     "./products-catalog.json": [{_id: "product", name: "produkt"}],
   };
@@ -74,7 +74,7 @@ function mockFetch(openAiResponse, requests) {
 function compactResult(pageCount, offers = []) {
   return {pageCount, leafletStartsAt: null, leafletEndsAt: null, offers: offers.map(offer => ({
     p: offer.page, n: offer.productName, m: offer.matchedProductName ?? null,
-    d: offer.dealPrice ?? null, r: offer.regularPrice ?? null, db: offer.dealPriceBasis ?? null,
+    d: offer.dealPrice ?? null, r: offer.regularPrice ?? null, pct: offer.discountPercent ?? null, db: offer.dealPriceBasis ?? null,
     rb: offer.regularPriceBasis ?? null, c: offer.promotionDescription ?? null, u: offer.unit ?? null,
     s: offer.startsAt ?? null, e: offer.endsAt ?? null, h: offer.hasOwnDate ?? false,
   }))};
@@ -197,6 +197,7 @@ test("dopasowuje nazwę zwróconą przez AI do istniejącego identyfikatora prod
       const request = JSON.parse(options.body);
       const itemSchema = request.generationConfig.responseJsonSchema.properties.offers.items;
       assert.ok(itemSchema.required.includes("m"));
+      assert.ok(itemSchema.required.includes("pct"));
       assert.ok(!itemSchema.required.includes("matchedProductId"));
       return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text: JSON.stringify(compactResult(1, [{page: 1, productName: "Produkt z gazetki", matchedProductName: "produkt", dealPrice: 4.5, regularPrice: 6, dealPriceBasis: "100g", regularPriceBasis: "kg", promotionDescription: "Z kartą", unit: "100 g", startsAt: "2026-12-10", endsAt: "2026-12-12", hasOwnDate: true}]))}]}}]});
     }
@@ -219,6 +220,38 @@ test("dopasowuje nazwę zwróconą przez AI do istniejącego identyfikatora prod
   assert.equal(result.offers[0].startsAt, "2026-12-10");
   assert.equal(result.offers[0].endsAt, "2026-12-12");
   assert.equal(result.offers[0].hasOwnDate, true);
+});
+
+test("promocja procentowa bez ceny regularnej przechodzi pełne przetwarzanie", async () => {
+  const normalizerSource = fs.readFileSync(path.join(__dirname, "../../../packages/convex/lib/leafletNormalization.ts"), "utf8");
+  const normalizerCode = ts.transpileModule(normalizerSource, {compilerOptions: {module: ts.ModuleKind.CommonJS}}).outputText;
+  const normalizer = {};
+  new Function("exports", normalizerCode)(normalizer);
+  const filterSource = fs.readFileSync(path.join(__dirname, "../../../packages/convex/lib/leafletOfferFilter.ts"), "utf8");
+  const filterCode = ts.transpileModule(filterSource, {compilerOptions: {module: ts.ModuleKind.CommonJS}}).outputText;
+  const filter = {};
+  new Function("require", "exports", filterCode)(name => {
+    if (name === "./leafletProductMatch") return productMatch;
+    throw new Error("Unexpected import: " + name);
+  }, filter);
+  const fallbackFetch = mockFetch({}, []);
+  const handler = loadAction(async (url, options) => {
+    if (url.includes(":generateContent")) {
+      const body = compactResult(1, [{page: 1, productName: "Banany", dealPrice: 2.99,
+        regularPrice: null, discountPercent: 57, dealPriceBasis: "kg", promotionDescription: "Tylko z aplikacją, 57% taniej"}]);
+      return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text: JSON.stringify(body)}]}}]});
+    }
+    return fallbackFetch(url, options);
+  }, false, filter.filterLeafletOffers, normalizer.normalizeLeafletOffers);
+  const ctx = makeContext();
+  await runJob(handler, ctx);
+  assert.equal(ctx.updates.at(-1).status, "complete");
+  const result = JSON.parse(ctx.updates.at(-1).resultJson);
+  assert.equal(result.offers.length, 1);
+  assert.equal(result.offers[0].dealPrice, 2.99);
+  assert.equal(result.offers[0].regularPrice, 6.95);
+  assert.match(result.offers[0].promotionDescription, /Tylko z aplikacją/);
+  assert.match(result.offers[0].warnings.join(" "), /przybliżone/);
 });
 
 test("niepełny wynik Gemini uruchamia następny model", async () => {

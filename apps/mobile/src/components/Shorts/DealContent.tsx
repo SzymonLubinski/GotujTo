@@ -19,7 +19,7 @@ export default function DealContent({item, onOpenRecipe, topInset}: DealContentP
         <View className="max-w-[85%] rounded-2xl border border-white/15 bg-black/70 px-4 py-3">
             {thrift > 0 && (
                 <Text className="text-lg font-bold text-lime-300">
-                    Taniej do {formatSavings(thrift)}!
+                    Taniej do ok. {formatSavings(thrift)}!
                 </Text>
             )}
             <Text className={thrift > 0 ? "mt-1 text-sm font-medium text-white/90" : "text-sm font-medium text-white/90"}>
