@@ -140,8 +140,8 @@ test("pusta odpowiedź OpenRouter uruchamia OpenAI", async () => {
 test("błędy wszystkich dostawców zapisują diagnostykę bez danych żądań", async () => {
   const fallbackFetch = mockFetch({}, []);
   const handler = loadAction((url, options) => {
-    if (url === "https://openrouter.ai/api/v1/responses") return new Response(null, {status: 503});
-    if (url === "https://api.openai.com/v1/responses") return new Response(null, {status: 429});
+    if (url === "https://openrouter.ai/api/v1/responses") return Response.json({error: {message: "Insufficient credits: confidential details"}}, {status: 402});
+    if (url === "https://api.openai.com/v1/responses") return Response.json({error: {code: "insufficient_quota", message: "confidential details"}}, {status: 429});
     return fallbackFetch(url, options);
   }, true);
   const ctx = makeContext();
@@ -149,7 +149,9 @@ test("błędy wszystkich dostawców zapisują diagnostykę bez danych żądań",
   const update = ctx.updates.at(-1);
   assert.equal(update.status, "failed");
   assert.match(update.error, /Diagnostyka:/);
-  assert.match(update.error, /OpenRouter.*HTTP 503/);
+  assert.match(update.error, /OpenRouter.*HTTP 402/);
+  assert.match(update.error, /OpenRouter: niewystarczające środki lub limit kredytów/);
   assert.match(update.error, /OpenAI.*HTTP 429/);
-  assert.doesNotMatch(update.error, /example\.test|Bearer/);
+  assert.match(update.error, /OpenAI: kod insufficient_quota/);
+  assert.doesNotMatch(update.error, /example\.test|Bearer|confidential details/);
 });

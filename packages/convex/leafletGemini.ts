@@ -12,11 +12,26 @@ import productsCatalog from "./products-catalog.json";
 const internalJobs = (internal as any).leafletGemini;
 const MAX_BYTES = 25 * 1024 * 1024;
 const LEAFLET_MODEL = "gemini-flash-lite-latest";
-const GOOGLE_MODELS = [LEAFLET_MODEL, "gemini-2.5-flash", "gemini-3.5-flash"];
+const GOOGLE_MODELS = [LEAFLET_MODEL, "gemini-3.5-flash", "gemini-3.8-flash"];
 const OPENROUTER_MODEL = "meta/muse-ember-1.1:free";
 const OPENAI_MODEL = "gpt-4.1-mini";
 const MAX_OUTPUT_TOKENS = 65536;
 class PublicError extends Error {}
+
+// Only known, non-sensitive provider codes and fixed descriptions reach the UI.
+async function providerErrorDetail(response: Response, provider: "OpenAI" | "OpenRouter"): Promise<string> {
+  try {
+    const data = await response.clone().json();
+    const code = data?.error?.code;
+    const knownCodes = ["insufficient_quota", "credit_balance_exhausted", "api_key_spend_limit_exceeded", "project_spend_limit_exceeded", "organization_spend_limit_exceeded", "organization_usage_limit_exceeded", "rate_limit_exceeded", "model_not_found", "invalid_api_key"];
+    if (typeof code === "string" && knownCodes.includes(code)) return `${provider}: kod ${code}`;
+    const message = typeof data?.error?.message === "string" ? data.error.message.toLowerCase() : "";
+    if (/insufficient credits|not enough credits/.test(message)) return `${provider}: niewystarczające środki lub limit kredytów`;
+    if (/maximum.*tokens|more credits|can only afford/.test(message)) return `${provider}: limit środków lub żądanej liczby tokenów`;
+    if (/rate.?limit|too many requests/.test(message)) return `${provider}: limit liczby żądań lub tokenów`;
+  } catch { /* Do not expose raw provider errors. */ }
+  return `${provider}: dostawca nie podał rozpoznanej przyczyny`;
+}
 
 export const createUploadUrl = mutation({
   args: {adminSecret: v.string()},
@@ -158,7 +173,7 @@ Nie odrzucaj zwykłych składników potraw tylko dlatego, że są przetworzone: 
           try {
             response = await fetch(base + "/v1beta/models/" + model + ":generateContent", {method: "POST", headers: {...headers, "Content-Type": "application/json"}, body: generationRequest, signal: AbortSignal.timeout(60000)});
           } catch {
-            trace.push("Google " + model + ": błąd połączenia");
+            trace.push("Google " + model + ": błąd połączenia lub przekroczenie limitu czasu 60 s");
             continue;
           }
           await record(response, "Generowanie " + model, started);
@@ -197,7 +212,7 @@ Nie odrzucaj zwykłych składników potraw tylko dlatego, że są przetworzone: 
             });
             trace.push("OpenRouter " + OPENROUTER_MODEL + ": HTTP " + response.status + "; czas " + (Date.now() - started) + " ms");
             failureReason = "żądanie zostało odrzucone przez OpenRouter";
-            if (!response.ok) throw new Error();
+            if (!response.ok) { trace.push(await providerErrorDetail(response, "OpenRouter")); throw new Error(); }
             const data = await response.json();
             failureReason = "niepełna lub nieprawidłowa odpowiedź";
             if (data.status !== "completed") throw new Error();
@@ -236,7 +251,10 @@ Nie odrzucaj zwykłych składników potraw tylko dlatego, że są przetworzone: 
           throw new PublicError("Nie udało się połączyć z OpenAI po nieudanych próbach Google.");
         }
         trace.push("OpenAI " + OPENAI_MODEL + ": HTTP " + response.status + "; czas " + (Date.now() - started) + " ms");
-        if (!response.ok) throw new PublicError(`Analiza OpenAI nie powiodła się (HTTP ${response.status}). Sprawdź dostęp do API, środki i limit wydatków.`);
+        if (!response.ok) {
+          trace.push(await providerErrorDetail(response, "OpenAI"));
+          throw new PublicError(`Analiza OpenAI nie powiodła się (HTTP ${response.status}). Sprawdź szczegóły w diagnostyce.`);
+        }
         const data = await response.json();
         if (data.status !== "completed") throw new PublicError("OpenAI nie zakończyło pełnej odpowiedzi. Podziel gazetkę na mniejsze części i spróbuj ponownie.");
         const parts = Array.isArray(data.output) ? data.output.flatMap((item: any) => Array.isArray(item.content) ? item.content : []) : [];
