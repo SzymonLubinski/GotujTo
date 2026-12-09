@@ -62,7 +62,7 @@ test("po niedostępności modeli Google analiza przechodzi do OpenAI", async () 
   const handler = loadAction(mockFetch({status: "completed", output: [{content: [{type: "output_text", text: JSON.stringify({pageCount: 1, offers: []})}]}]}, requests));
   const ctx = makeContext();
   await handler(ctx, {id: "job"});
-  assert.equal(requests.filter(value => typeof value === "string").length, 3);
+  assert.equal(requests.filter(value => typeof value === "string").length, 5);
   const request = requests.at(-1);
   assert.equal(request.model, "gpt-4.1-mini");
   assert.equal(request.store, false);
@@ -169,6 +169,40 @@ test("diagnostyka rozpoznaje źródło limitu OpenRouter bez ujawniania danych o
   await handler(ctx, {id: "job"});
   assert.match(ctx.updates.at(-1).error, /osiągnięty limit klucza API \(openrouter_key_limit\)/);
   assert.doesNotMatch(ctx.updates.at(-1).error, /private details/);
+});
+
+test("diagnostyka OpenRouter pokazuje budżet i ustawienia bez ujawniania danych klucza", async () => {
+  const fallbackFetch = mockFetch({}, []);
+  const handler = loadAction((url, options) => {
+    if (url === "https://openrouter.ai/api/v1/responses") return Response.json({error: {metadata: {limit_source: "openrouter_credits", reason: "weight_exceeds_budget"}, message: "private details"}}, {status: 402, headers: {"retry-after": "60"}});
+    if (url === "https://openrouter.ai/api/v1/key") return Response.json({data: {is_free_tier: true, limit: 0, limit_remaining: 0, usage: 0, label: "secret-label", creator_user_id: "secret-owner"}});
+    if (url === "https://api.openai.com/v1/responses") return Response.json({error: {code: "credit_balance_exhausted"}}, {status: 429});
+    return fallbackFetch(url, options);
+  }, true);
+  const ctx = makeContext();
+  await handler(ctx, {id: "job"});
+  const message = ctx.updates.at(-1).error;
+  assert.match(message, /weight_exceeds_budget/);
+  assert.match(message, /format PDF: native/);
+  assert.match(message, /ponowienia 60 s/);
+  assert.match(message, /status free tier: tak/);
+  assert.match(message, /pozostały limit klucza USD: 0/);
+  assert.doesNotMatch(message, /secret-label|secret-owner|private details|example\.test|Bearer/);
+});
+
+test("błąd sprawdzenia klucza OpenRouter nie przerywa przejścia do OpenAI", async () => {
+  const fallbackFetch = mockFetch({status: "completed", output: [{content: [{type: "output_text", text: JSON.stringify({pageCount: 1, offers: []})}]}]}, []);
+  const handler = loadAction((url, options) => {
+    if (url === "https://openrouter.ai/api/v1/responses") return new Response(null, {status: 429});
+    if (url === "https://openrouter.ai/api/v1/key") throw new Error("secret detail");
+    return fallbackFetch(url, options);
+  }, true);
+  const ctx = makeContext();
+  await handler(ctx, {id: "job"});
+  assert.equal(ctx.updates.at(-1).status, "complete");
+  const trace = JSON.parse(ctx.updates.at(-1).resultJson).diagnostics.trace.join("\n");
+  assert.match(trace, /nie udało się sprawdzić ustawień klucza/);
+  assert.doesNotMatch(trace, /secret detail/);
 });
 
 test("analiza przyjmuje gazetkę 40 MiB, a odrzuca plik powyżej 45 MiB", async () => {

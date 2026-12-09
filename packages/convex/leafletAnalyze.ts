@@ -14,8 +14,9 @@ import productsCatalog from "./products-catalog.json";
 const internalJobs = (internal as any).leafletGemini;
 const MAX_BYTES = MAX_LEAFLET_BYTES;
 const LEAFLET_MODEL = "gemini-flash-lite-latest";
-const GOOGLE_MODELS = [LEAFLET_MODEL, "gemini-3.5-flash", "gemini-3.8-flash"];
+const GOOGLE_MODELS = [LEAFLET_MODEL, "gemini-3.1-flash-lite", "gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.8-flash"];
 const OPENROUTER_MODEL = "meta/muse-ember-1.1:free";
+const OPENROUTER_TIMEOUT_MS = 120000;
 const OPENAI_MODEL = "gpt-4.1-mini";
 const MAX_OUTPUT_TOKENS = 65536;
 class PublicError extends Error {}
@@ -26,9 +27,13 @@ async function providerErrorDetail(response: Response, provider: "OpenAI" | "Ope
     const data = await response.clone().json();
     if (provider === "OpenRouter") {
       const source = data?.error?.metadata?.limit_source;
+      const reason = data?.error?.metadata?.reason;
+      if (source === "openrouter_credits" && reason === "weight_exceeds_budget") {
+        return "OpenRouter: szacowany koszt żądania przekracza dostępny budżet (weight_exceeds_budget)";
+      }
       const reasons: Record<string, string> = {
         openrouter_key_limit: "osiągnięty limit klucza API",
-        openrouter_credits: "wyczerpane środki konta",
+        openrouter_credits: "żądanie odrzucone przez kontrolę środków lub budżetu; szczegółowa przyczyna nieznana",
         openrouter_in_flight_budget: "chwilowo zajęty limit równoległych żądań",
         openrouter_free_tier_per_minute: "osiągnięty minutowy limit darmowych modeli",
         openrouter_free_tier_daily: "osiągnięty dzienny limit darmowych modeli",
@@ -45,6 +50,34 @@ async function providerErrorDetail(response: Response, provider: "OpenAI" | "Ope
     if (/rate.?limit|too many requests/.test(message)) return `${provider}: limit liczby żądań lub tokenów`;
   } catch { /* Do not expose raw provider errors. */ }
   return `${provider}: dostawca nie podał rozpoznanej przyczyny`;
+}
+
+// Request only documented, non-identifying key settings; never persist the response body.
+async function openRouterKeyDiagnostics(key: string): Promise<string> {
+  try {
+    const response = await fetch("https://openrouter.ai/api/v1/key", {
+      headers: {"Authorization": "Bearer " + key},
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!response.ok) return `OpenRouter: sprawdzenie ustawień klucza HTTP ${response.status}`;
+    const data = (await response.json())?.data;
+    if (!data || typeof data !== "object") return "OpenRouter: brak danych ustawień klucza";
+    const fields: string[] = [];
+    if (typeof data.is_free_tier === "boolean") fields.push(`status free tier: ${data.is_free_tier ? "tak" : "nie"}`);
+    for (const [field, label] of [["limit", "limit klucza USD"], ["limit_remaining", "pozostały limit klucza USD"], ["usage", "wykorzystanie klucza USD"]] as const) {
+      const value = data[field];
+      if (value === null && field !== "usage") fields.push(`${label}: brak limitu`);
+      else if (typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1e9) fields.push(`${label}: ${value}`);
+    }
+    if (["daily", "weekly", "monthly"].includes(data.limit_reset)) fields.push(`reset limitu: ${data.limit_reset}`);
+    if (typeof data.expires_at === "string") {
+      const expiry = Date.parse(data.expires_at);
+      if (Number.isFinite(expiry)) fields.push(`klucz wygasł: ${expiry <= Date.now() ? "tak" : "nie"}`);
+    }
+    return `OpenRouter: ustawienia klucza HTTP 200; ${fields.length ? fields.join("; ") : "brak dostępnych parametrów"}`;
+  } catch {
+    return "OpenRouter: nie udało się sprawdzić ustawień klucza (połączenie lub limit czasu 8 s)";
+  }
 }
 
 export const analyze = internalAction({
@@ -169,25 +202,44 @@ Nie odrzucaj zwykłych składników potraw tylko dlatego, że są przetworzone: 
           try {
             const pdfUrl = await ctx.storage.getUrl(job.storageId);
             if (!pdfUrl) { failureReason = "nie udało się udostępnić PDF"; throw new Error(); }
+            trace.push(`OpenRouter: PDF ${(pdf.size / (1024 * 1024)).toFixed(2)} MiB; format PDF: native; schemat odpowiedzi: JSON; limit odpowiedzi: 32768 tokenów; limit czasu: ${OPENROUTER_TIMEOUT_MS / 1000} s`);
             const started = Date.now();
-            const response = await fetch("https://openrouter.ai/api/v1/responses", {
-              method: "POST",
-              headers: {"Authorization": "Bearer " + openRouterKey, "Content-Type": "application/json"},
-              signal: AbortSignal.timeout(120000),
-              body: JSON.stringify({
-                model: OPENROUTER_MODEL,
-                max_output_tokens: 32768,
-                input: [{role: "user", content: [{type: "input_text", text: catalogPrompt}, {type: "input_file", filename: "gazetka.pdf", file_url: pdfUrl}]}],
-                text: {format: {type: "json_schema", name: "leaflet_offers", strict: true, schema: strictSchema}},
-                plugins: [{id: "file-parser", pdf: {engine: "native"}}],
-              }),
-            });
+            let response: Response;
+            try {
+              response = await fetch("https://openrouter.ai/api/v1/responses", {
+                method: "POST",
+                headers: {"Authorization": "Bearer " + openRouterKey, "Content-Type": "application/json"},
+                signal: AbortSignal.timeout(OPENROUTER_TIMEOUT_MS),
+                body: JSON.stringify({
+                  model: OPENROUTER_MODEL,
+                  max_output_tokens: 32768,
+                  input: [{role: "user", content: [{type: "input_text", text: catalogPrompt}, {type: "input_file", filename: "gazetka.pdf", file_url: pdfUrl}]}],
+                  text: {format: {type: "json_schema", name: "leaflet_offers", strict: true, schema: strictSchema}},
+                  plugins: [{id: "file-parser", pdf: {engine: "native"}}],
+                }),
+              });
+            } catch (error) {
+              const timeout = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
+              failureReason = timeout ? `przekroczono limit czasu ${OPENROUTER_TIMEOUT_MS / 1000} s` : "błąd połączenia";
+              trace.push(`OpenRouter: ${failureReason}; czas ${Date.now() - started} ms`);
+              throw error;
+            }
             trace.push("OpenRouter " + OPENROUTER_MODEL + ": HTTP " + response.status + "; czas " + (Date.now() - started) + " ms");
             failureReason = "żądanie zostało odrzucone przez OpenRouter";
-            if (!response.ok) { trace.push(await providerErrorDetail(response, "OpenRouter")); throw new Error(); }
+            if (!response.ok) {
+              trace.push(await providerErrorDetail(response, "OpenRouter"));
+              const retryAfter = response.headers.get("retry-after");
+              if (retryAfter && /^\d{1,6}$/.test(retryAfter)) trace.push(`OpenRouter: zalecany czas do ponowienia ${retryAfter} s`);
+              trace.push(await openRouterKeyDiagnostics(openRouterKey));
+              throw new Error();
+            }
             const data = await response.json();
             failureReason = "niepełna lub nieprawidłowa odpowiedź";
-            if (data.status !== "completed") throw new Error();
+            if (data.status !== "completed") {
+              const status = ["queued", "in_progress", "incomplete", "failed", "cancelled"].includes(data.status) ? data.status : "nieznany";
+              trace.push(`OpenRouter: status odpowiedzi ${status}`);
+              throw new Error();
+            }
             const parts = Array.isArray(data.output) ? data.output.flatMap((item: any) => Array.isArray(item.content) ? item.content : []) : [];
             const outputText = parts.filter((part: any) => part.type === "output_text" && typeof part.text === "string").map((part: any) => part.text).join("");
             const candidate = JSON.parse(outputText);
