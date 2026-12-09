@@ -4,6 +4,7 @@ import {useEffect, useRef, useState} from "react"
 import type {Id} from "@gotujto/convex/_generated/dataModel"
 import {createLeafletUploadAction, startLeafletAnalysisAction, getLeafletAnalysisAction, listIgnoredLeafletProductsAction, ignoreLeafletProductAction, restoreLeafletProductAction} from "@/app/actions"
 import {filterIgnoredLeafletOffers, refreshLeafletOfferMatches, remapSelectedLeafletOffers} from "@gotujto/convex/lib/leafletProductMatch"
+import {MAX_LEAFLET_BYTES} from "@gotujto/convex/lib/leafletLimits"
 import {Check, EyeOff, FileText, RotateCcw, Sparkles, Upload} from "lucide-react"
 import {z} from "zod"
 import {stores} from "@gotujto/shared/data/stableData"
@@ -118,8 +119,8 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
 
     async function startAnalysis() {
         if (!pdf || busy || jobId) return
-        if (!pdf.name.toLowerCase().endsWith(".pdf") || pdf.size <= 0 || pdf.size > 25 * 1024 * 1024) {
-            setError("Wybierz plik PDF o rozmiarze maksymalnie 25 MB.")
+        if (!pdf.name.toLowerCase().endsWith(".pdf") || pdf.size <= 0 || pdf.size > MAX_LEAFLET_BYTES) {
+            setError("Wybierz plik PDF o rozmiarze maksymalnie 45 MiB.")
             return
         }
         setBusy(true); setError(null); setResult(null)
@@ -209,7 +210,7 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
                 </label>
                 <label className="flex cursor-pointer items-center gap-3 rounded-xl border border-dashed border-lime-500/50 bg-lime-500/5 p-4 transition-colors hover:border-lime-400 hover:bg-lime-500/10 focus-within:ring-2 focus-within:ring-lime-400">
                     <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-lime-500/15 text-lime-500">{pdf ? <FileText size={20} /> : <Upload size={20} />}</span>
-                    <span className="min-w-0 flex-1"><span className="block font-medium">{pdf ? "Zmień gazetkę" : "Wybierz gazetkę PDF"}</span><span className="block truncate text-xs text-muted-foreground">{pdf ? pdf.name : "Wybierz plik z urządzenia · maks. 25 MB"}</span></span>
+                    <span className="min-w-0 flex-1"><span className="block font-medium">{pdf ? "Zmień gazetkę" : "Wybierz gazetkę PDF"}</span><span className="block truncate text-xs text-muted-foreground">{pdf ? pdf.name : "Wybierz plik z urządzenia · maks. 45 MiB"}</span></span>
                     <input type="file" accept="application/pdf,.pdf" disabled={!!ignoreBusy} onChange={e => setPdf(e.target.files?.[0] || null)} className="sr-only" />
                 </label>
                 <div className="flex flex-wrap items-center gap-3">

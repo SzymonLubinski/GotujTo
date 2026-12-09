@@ -5,8 +5,8 @@ const test = require("node:test");
 const ts = require("typescript");
 
 function loadAction(fetchMock, useOpenRouter = false) {
-  const source = fs.readFileSync(path.join(__dirname, "../../../packages/convex/leafletGemini.ts"), "utf8");
-  const code = ts.transpileModule(source, {compilerOptions: {module: ts.ModuleKind.CommonJS, esModuleInterop: true}}).outputText;
+  const source = fs.readFileSync(path.join(__dirname, "../../../packages/convex/leafletAnalyze.ts"), "utf8");
+  const code = ts.transpileModule(source, {compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true}}).outputText;
   const identity = value => value;
   const v = new Proxy({}, {get: () => () => ({})});
   const functions = {internalAction: identity, internalMutation: identity, internalQuery: identity, mutation: identity, query: identity};
@@ -21,6 +21,7 @@ function loadAction(fetchMock, useOpenRouter = false) {
     "./lib/leafletProductMatch": {filterIgnoredLeafletOffers: offers => ({offers}), normalizeLeafletProductName: name => name, resolveLeafletProduct: () => ({}), resolveRememberedProduct: () => null},
     "./lib/leafletOfferFilter": {filterLeafletOffers: offers => ({offers, counts: {}})},
     "./lib/leafletNormalization": {normalizeLeafletOffers: offers => offers},
+    "./lib/leafletLimits": {MAX_LEAFLET_BYTES: 45 * 1024 * 1024},
     "./products-catalog.json": [{_id: "product", name: "produkt"}],
   };
   const exports = {};
@@ -155,4 +156,18 @@ test("błędy wszystkich dostawców zapisują diagnostykę bez danych żądań",
   assert.match(update.error, /OpenAI.*HTTP 429/);
   assert.match(update.error, /OpenAI: kod insufficient_quota/);
   assert.doesNotMatch(update.error, /example\.test|Bearer|confidential details/);
+});
+
+test("analiza przyjmuje gazetkę 40 MiB, a odrzuca plik powyżej 45 MiB", async () => {
+  for (const [size, expected] of [[40 * 1024 * 1024, "complete"], [45 * 1024 * 1024 + 1, "failed"]]) {
+    const handler = loadAction(async (url, options) => {
+      if (url.includes(":generateContent")) return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text: JSON.stringify({pageCount: 1, offers: []})}]}}]});
+      return mockFetch({}, [])(url, options);
+    });
+    const ctx = makeContext();
+    ctx.storage.get = async () => ({size, slice: () => new Blob(["%PDF-"])});
+    await handler(ctx, {id: "job"});
+    assert.equal(ctx.updates.at(-1).status, expected);
+    if (expected === "failed") assert.match(ctx.updates.at(-1).error, /45 MiB/);
+  }
 });
