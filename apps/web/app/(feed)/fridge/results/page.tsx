@@ -5,6 +5,7 @@ import {useRouter, useSearchParams} from "next/navigation";
 import {usePaginatedQuery, useQuery} from "convex/react";
 import {api} from "@gotujto/convex/_generated/api";
 import {type Id} from "@gotujto/convex/_generated/dataModel";
+import type {ShortItemData} from "@gotujto/shared/types/result-type";
 import FridgeShortsHeader from "@/components/web/feed/FridgeShortsHeader";
 import FridgeShortsSkeleton from "@/components/web/feed/FridgeShortsSkeleton";
 import ShortItem from "@/components/web/short/ShortItem";
@@ -107,7 +108,7 @@ export default function FridgeResultsPage() {
     );
 
     const priorityRecipes = useMemo(
-        () => orderBySessionSeed(
+        () => orderBySessionSeed<ShortItemData>(
             priorityRecipesQuery ?? [],
             feedSession?.randomSeed,
             item => item.recipe._id,

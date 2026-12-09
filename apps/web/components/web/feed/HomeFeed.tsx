@@ -288,7 +288,7 @@ export default function HomeFeed({initialRecipes}: HomeFeedProps) {
 
     const priorityRecipesReady = !dealsEnabled || priorityRecipesQuery !== undefined;
     const priorityRecipes = useMemo(
-        () => orderBySessionSeed(
+        () => orderBySessionSeed<ShortItemData>(
             dealsEnabled ? priorityRecipesQuery ?? [] : [],
             feedSession?.randomSeed,
             item => item.recipe._id,

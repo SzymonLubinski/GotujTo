@@ -362,7 +362,6 @@ export const finalizeApproval = internalMutation({
             favoriteCount: 0,
             commentCount: 0,
             images: [args.imageStorageId],
-            videoKey: recipe.videoKey ?? undefined,
             diets: recipe.diets,
             types: recipe.types,
             occasions: recipe.occasions,
