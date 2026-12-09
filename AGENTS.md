@@ -98,6 +98,8 @@ Do not recreate `.env.local` files inside the repository unless the user explici
 ## Data and import conventions
 
 - Preserve UTF-8 correctly, including Polish characters.
+- On Windows, do not pipe Convex CLI JSON output through PowerShell into another native process when generating or updating data files: the encoding conversion can replace Polish characters with `?`. Capture the CLI output directly as UTF-8 bytes in a single process, or use another explicitly verified UTF-8-safe method.
+- Before replacing an exported catalogue or import file, verify that it is valid JSON, preserves source IDs and Polish characters exactly, and contains no replacement characters or unexpected `?` sequences. Compare representative names with the source; if verification fails, keep the existing file and report the problem.
 - Do not add unnecessary fields to generated JSON.
 - Generated data must match the destination schema exactly.
 - Do not analyze or transform unrelated data unless the task requires it.
