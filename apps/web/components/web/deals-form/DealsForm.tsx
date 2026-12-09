@@ -22,6 +22,7 @@ function toDateTimeLocalValue(date: Date) {
 
 function createInitialDeal(): DealsFormValues["deals"][number] {
     const startsAt = new Date()
+    startsAt.setHours(0, 0, 0, 0)
     const endsAt = new Date(startsAt)
 
     endsAt.setDate(endsAt.getDate() + 7)
@@ -102,7 +103,7 @@ export default function DealsForm() {
             regularPrice: offer.regularPrice ?? undefined,
             promotionDescription: "",
             startsAt: offer.startsAt ? `${offer.startsAt}T00:00` : "",
-            endsAt: offer.endsAt ? `${offer.endsAt}T23:59` : "",
+            endsAt: offer.endsAt ? `${offer.endsAt}T00:00` : "",
         }))
         if (fields.length === 1 && !form.formState.isDirty && sourceOffers[0] === null) {
             replace(imported)

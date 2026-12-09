@@ -20,6 +20,7 @@ function loadAction(fetchMock, useOpenRouter = false) {
     "./lib/leafletGeminiDiagnostics": {inspectGeminiResponse: async response => ({line: `HTTP ${response.status}`, modelVersion: null})},
     "./lib/leafletProductMatch": {filterIgnoredLeafletOffers: offers => ({offers}), normalizeLeafletProductName: name => name, resolveLeafletProduct: () => ({}), resolveRememberedProduct: () => null},
     "./lib/leafletOfferFilter": {filterLeafletOffers: offers => ({offers, counts: {}})},
+    "./lib/leafletNormalization": {normalizeLeafletOffers: offers => offers},
     "./products-catalog.json": [{_id: "product", name: "produkt"}],
   };
   const exports = {};

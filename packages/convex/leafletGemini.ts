@@ -7,6 +7,7 @@ import {leafletCalendar} from "./lib/leafletDates";
 import {inspectGeminiResponse} from "./lib/leafletGeminiDiagnostics";
 import {filterIgnoredLeafletOffers, normalizeLeafletProductName, resolveLeafletProduct, resolveRememberedProduct} from "./lib/leafletProductMatch";
 import {filterLeafletOffers} from "./lib/leafletOfferFilter";
+import {normalizeLeafletOffers} from "./lib/leafletNormalization";
 import productsCatalog from "./products-catalog.json";
 
 const internalJobs = (internal as any).leafletGemini;
@@ -150,17 +151,20 @@ export const analyze = internalAction({
       if (!catalogById.size || catalogById.size !== productsCatalog.length || productsCatalog.some(product => typeof product._id !== "string" || !product._id || typeof product.name !== "string" || !product.name)) {
         throw new PublicError("Plik katalogu produktów jest nieprawidłowy.");
       }
-      const catalogPrompt = prompt + `
+      const catalogPrompt = prompt.replace("Nie traktuj ceny za 100g ani 30-dniowej jako regularnej.", "Nie traktuj ceny z ostatnich 30 dni jako regularnej.").replace("Jeżeli podano dzień i miesiąc bez roku, użyj najbliższej pasującej daty nie wcześniej niż dziś, uwzględniając zmianę roku; jeśli jest też dzień tygodnia, data musi do niego pasować.", "Jeżeli rok nie jest podany, wyznacz go z kontekstu dat gazetki; uwzględnij, że gazetka mogła rozpocząć się przed dzisiejszym dniem. W razie wątpliwości zwróć null.") + `
+Najpierw odczytaj zakres ważności całej gazetki podany na pierwszej stronie i zwróć go w polach leafletStartsAt i leafletEndsAt (YYYY-MM-DD lub null). Jeśli nie widać jednoznacznego zakresu, zwróć null. Dla każdej oferty ustaw hasOwnDate na true, jeśli produkt ma własny termin na swojej stronie lub przy ofercie, a na false tylko jeśli jednoznacznie nie ma takiego terminu. W polach startsAt i endsAt podaj wyłącznie daty osobnego terminu produktu; jeśli go nie ma, zwróć null. Nie przenoś samodzielnie dat całej gazetki do pól produktu.
+Podaj ceny dokładnie tak, jak zostały wydrukowane, bez przeliczania. Osobno dla ceny promocyjnej i regularnej podaj dealPriceBasis i regularPriceBasis: "100g" wyłącznie gdy dana cena jest wyraźnie za 100 g, "kg" gdy za 1 kg, "other" dla innej wyraźnej jednostki, null gdy jej nie ustalono. Nie traktuj ceny jednostkowej za 100 g jako ceny regularnej, chyba że jest wyraźnie oznaczona jako regularna cena tego produktu. Nie przypisuj ceny za 100 g dla opakowania 100 g, jeśli cena dotyczy całego opakowania. Cena regularna i promocyjna mogą mieć różne jednostki; oceniaj je osobno.
 Wybieraj wyłącznie produkty spożywcze nadające się jako składniki do przygotowania posiłków. Pomijaj:
 - alkohol, w tym piwo, wino i napoje alkoholowe;
 - gotowe dania i wyroby do bezpośredniego spożycia, np. gotową pizzę i lasagne, pączki, gotowe ciasta (makowiec, sernik, babkę, piernik, zawijaniec z orzechami), batoniki, wafelki, inne słodycze, chipsy, chrupki i zupki chińskie;
 - chleb i bułki; jogurty i serki deserowe Danio; kawę, herbatę oraz napoje typu cola, Sprite i Fanta;
 - kosmetyki, produkty higieniczne i środki czyszczące, np. żele pod prysznic, kremy do twarzy i płyny do mycia podłóg;
-- każdą ofertę bez wyraźnie podanej ceny regularnej, także oferty typu „Super cena”. Nie traktuj ceny za jednostkę, ceny z ostatnich 30 dni ani innej promocji jako ceny regularnej i nigdy jej nie wymyślaj.
+- każdą ofertę bez wyraźnie podanej ceny regularnej, także oferty typu „Super cena”. Nie traktuj ceny jednostkowej jako regularnej, jeśli nie jest wyraźnie oznaczona jako regularna; ceny z ostatnich 30 dni ani innej promocji nie traktuj jako ceny regularnej i nigdy jej nie wymyślaj.
 Nie odrzucaj zwykłych składników potraw tylko dlatego, że są przetworzone: np. mleko, masło, śmietana, sery do gotowania, mąka i produkty konserwowe są dozwolone. Odróżniaj surowe składniki od gotowych dań. Duplikaty o tej samej nazwie produktu i tej samej cenie promocyjnej zwróć tylko raz.\n` + "Dopasuj każdy produkt z gazetki do ogólnego produktu z poniższego katalogu. W polu matchedProductId podaj wyłącznie dokładne ID z katalogu; jeżeli nie ma jednoznacznego dopasowania, podaj null. Nie zmieniaj nazwy produktu z gazetki w polu productName. Katalog [ID, nazwa]: " + JSON.stringify(productsCatalog.map(product => [product._id, product.name]));
       const nullableString = {type: ["string", "null"]};
       const nullableNumber = {type: ["number", "null"]};
-      const responseJsonSchema = {type: "object", properties: {pageCount: {type: "integer"}, offers: {type: "array", items: {type: "object", properties: {page: {type: "integer"}, productName: {type: "string"}, matchedProductId: nullableString, dealPrice: nullableNumber, regularPrice: nullableNumber, promotionDescription: nullableString, unit: nullableString, startsAt: nullableString, endsAt: nullableString}, required: ["page", "productName", "matchedProductId", "dealPrice", "regularPrice", "promotionDescription", "unit", "startsAt", "endsAt"]}}}, required: ["pageCount", "offers"]};
+      const priceBasis = {type: ["string", "null"], enum: ["100g", "kg", "other", null]};
+      const responseJsonSchema = {type: "object", properties: {pageCount: {type: "integer"}, leafletStartsAt: nullableString, leafletEndsAt: nullableString, offers: {type: "array", items: {type: "object", properties: {page: {type: "integer"}, productName: {type: "string"}, matchedProductId: nullableString, dealPrice: nullableNumber, regularPrice: nullableNumber, dealPriceBasis: priceBasis, regularPriceBasis: priceBasis, promotionDescription: nullableString, unit: nullableString, startsAt: nullableString, endsAt: nullableString, hasOwnDate: {type: "boolean"}}, required: ["page", "productName", "matchedProductId", "dealPrice", "regularPrice", "dealPriceBasis", "regularPriceBasis", "promotionDescription", "unit", "startsAt", "endsAt", "hasOwnDate"]}}}, required: ["pageCount", "leafletStartsAt", "leafletEndsAt", "offers"]};
       const strictSchema = {...responseJsonSchema, additionalProperties: false, properties: {...responseJsonSchema.properties, offers: {...responseJsonSchema.properties.offers, items: {...responseJsonSchema.properties.offers.items, additionalProperties: false}}}};
       let parsed: any = null;
       if (file?.uri) {
@@ -265,6 +269,7 @@ Nie odrzucaj zwykłych składników potraw tylko dlatego, że są przetworzone: 
         modelVersion = OPENAI_MODEL;
       }
       if (!Array.isArray(parsed.offers) || !Number.isInteger(parsed.pageCount) || parsed.pageCount < 1) throw new PublicError("AI zwróciło nieprawidłowy wynik.");
+      parsed.offers = normalizeLeafletOffers(parsed.offers, parsed.leafletStartsAt, parsed.leafletEndsAt);
       const allNormalizedNames = [...new Set<string>(parsed.offers
         .map((offer: Record<string, unknown>) => typeof offer.productName === "string" ? normalizeLeafletProductName(offer.productName) : "")
         .filter((name: string) => !!name && name.length <= 300))];
