@@ -94,6 +94,7 @@ export default defineSchema({
         status: v.union(v.literal("queued"), v.literal("processing"), v.literal("complete"), v.literal("failed")),
         resultJson: v.optional(v.string()),
         error: v.optional(v.string()),
+        progressJson: v.optional(v.string()),
         createdAt: v.number(),
     }).index("by_createdAt", ["createdAt"]),
 

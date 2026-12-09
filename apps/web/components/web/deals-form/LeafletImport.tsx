@@ -43,6 +43,21 @@ const resultSchema = z.object({
     filterStats: z.object({excluded: z.number().int().nonnegative(), missingRegularPrice: z.number().int().nonnegative(), duplicates: z.number().int().nonnegative()}).optional(),
 })
 
+const progressSchema = z.object({
+    stage: z.string(),
+    models: z.array(z.object({
+        model: z.string(),
+        status: z.enum(["waiting", "running", "success", "failed", "skipped"]),
+        startedAt: z.number().nullable(),
+        finishedAt: z.number().nullable(),
+        detail: z.string(),
+    })).length(4),
+    events: z.array(z.string()).max(30),
+})
+type LeafletProgress = z.infer<typeof progressSchema>
+const modelNames = ["gemini-flash-lite-latest", "gemini-3.1-flash-lite", "gemini-3.6-flash", "gemini-3.1-flash-lite"]
+const modelStatus = {waiting: "Oczekuje", running: "W trakcie", success: "Zakończono", failed: "Błąd", skipped: "Nie uruchomiono"} as const
+
 export type LeafletOffer = z.infer<typeof offerSchema>
 export type LeafletResult = z.infer<typeof resultSchema>
 
@@ -59,6 +74,9 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
     const [store, setStore] = useState<string>(stores[0])
     const [jobId, setJobId] = useState<string | null>(null)
     const [jobStatus, setJobStatus] = useState<string | null>(null)
+    const [progress, setProgress] = useState<LeafletProgress | null>(null)
+    const [logsOpen, setLogsOpen] = useState(true)
+    const [now, setNow] = useState(() => Date.now())
     const [busy, setBusy] = useState(false)
     const [ignored, setIgnored] = useState<{sourceName: string; normalizedName: string}[]>([])
     const [ignoreBusy, setIgnoreBusy] = useState<string | null>("load")
@@ -85,6 +103,12 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
     useEffect(() => { setJobId(localStorage.getItem("gotujto-leaflet-job")) }, [])
     useEffect(() => {
         if (!jobId) return
+        setNow(Date.now())
+        const timer = setInterval(() => setNow(Date.now()), 1000)
+        return () => clearInterval(timer)
+    }, [jobId])
+    useEffect(() => {
+        if (!jobId) return
         let active = true
         let timer: ReturnType<typeof setTimeout>
         async function poll() {
@@ -93,6 +117,12 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
                 if (!active) return
                 if (!job) throw new Error("Nie znaleziono zadania analizy.")
                 setJobStatus(job.status)
+                if (job.progressJson) {
+                    try {
+                        const parsedProgress = progressSchema.safeParse(JSON.parse(job.progressJson))
+                        if (parsedProgress.success) setProgress(parsedProgress.data)
+                    } catch { /* Older jobs can have no compatible progress data. */ }
+                }
                 if (job.status === "complete") {
                     const parsed = resultSchema.safeParse(JSON.parse(job.resultJson || ""))
                     if (!parsed.success) throw new Error("AI zwróciło dane w nieprawidłowym formacie. Nie zapisano promocji.")
@@ -105,7 +135,7 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
                     return
                 }
                 if (job.status === "failed") throw new Error(job.error || "Analiza nie powiodła się.")
-                timer = setTimeout(poll, 4000)
+                timer = setTimeout(poll, 2000)
             } catch (err) {
                 if (!active) return
                 setError(err instanceof Error ? err.message : "Nie udało się sprawdzić analizy.")
@@ -123,7 +153,7 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
             setError("Wybierz plik PDF o rozmiarze maksymalnie 45 MiB.")
             return
         }
-        setBusy(true); setError(null); setResult(null)
+        setBusy(true); setError(null); setResult(null); setProgress(null)
         try {
             const url = await createLeafletUploadAction()
             const uploaded = await fetch(url, {method: "POST", headers: {"Content-Type": "application/pdf"}, body: pdf})
@@ -237,19 +267,31 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
             {ignoreError && <p role="alert" className="text-sm text-destructive">{ignoreError}</p>}
             {error && <div role="alert" className="space-y-2 rounded-xl border border-destructive/50 p-3 text-sm">
                 <p className="whitespace-pre-wrap text-destructive">{error.split("\n\nDiagnostyka:\n")[0]}</p>
-                {error.includes("\n\nDiagnostyka:\n") && <details className="rounded-lg border p-3">
-                    <summary className="cursor-pointer font-medium">Szczegóły błędu i diagnostyka</summary>
-                    <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words text-xs text-muted-foreground">{error.slice(error.indexOf("\n\nDiagnostyka:\n") + "\n\nDiagnostyka:\n".length)}</pre>
-                </details>}
             </div>}
 
+            {(busy || jobId || progress || error || result) && <details open={logsOpen} onToggle={e => setLogsOpen(e.currentTarget.open)} className="rounded-xl border p-4 text-sm">
+                <summary className="cursor-pointer font-medium">Logi</summary>
+                <p className="mt-2 text-muted-foreground">Etap: {progress?.stage ?? (busy ? "przesyłanie pliku" : jobId ? "oczekiwanie na uruchomienie" : "brak danych o przebiegu")}</p>
+                <ol className="mt-3 space-y-2">
+                    {modelNames.map((name, index) => {
+                        const entry = progress?.models[index]
+                        const elapsed = entry?.startedAt != null ? Math.max(0, Math.floor(((entry.finishedAt ?? now) - entry.startedAt) / 1000)) : null
+                        return <li key={index} className="rounded-lg border px-3 py-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-medium">{index + 1}. {name}{index === 3 ? " (płatny)" : " (darmowy)"}</span>
+                                <span>{entry ? modelStatus[entry.status] : jobId || busy ? "Oczekuje" : "Brak danych"}{elapsed !== null ? ` · ${elapsed} s` : ""}</span>
+                            </div>
+                            {entry?.detail && <p className="mt-1 break-words text-xs text-muted-foreground">{entry.detail}</p>}
+                        </li>
+                    })}
+                </ol>
+                {progress?.events.length ? <details className="mt-3">
+                    <summary className="cursor-pointer text-muted-foreground">Przebieg zadania</summary>
+                    <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words text-xs text-muted-foreground">{progress.events.join("\n")}</pre>
+                </details> : !progress && error?.includes("\n\nDiagnostyka:\n") ? <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words text-xs text-muted-foreground">{error.slice(error.indexOf("\n\nDiagnostyka:\n") + "\n\nDiagnostyka:\n".length)}</pre> : !progress && result?.diagnostics ? <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words text-xs text-muted-foreground">{result.diagnostics.trace.join("\n")}</pre> : null}
+            </details>}
+
             {result && <div className="space-y-4">
-                {result.diagnostics && <details className="rounded-xl border p-3 text-sm">
-                    <summary className="cursor-pointer font-medium">Diagnostyka analizy</summary>
-                    <p>Model żądany: {result.diagnostics.requestedModel}</p>
-                    <p>Wersja modelu: {result.diagnostics.modelVersion ?? "Nie podano"}</p>
-                    {result.diagnostics.trace.map((line, i) => <p key={i}>{line}</p>)}
-                </details>}
                 <div className="flex flex-wrap items-end justify-between gap-3">
                     <div>
                         <h3 className="text-lg font-semibold">Propozycje z gazetki</h3>

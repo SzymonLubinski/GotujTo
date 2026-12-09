@@ -34,7 +34,7 @@ export async function inspectGeminiResponse(response: Response, label: string, e
   const modelVersion = typeof rawVersion === "string" && /^gemini-[a-z0-9][a-z0-9._-]{0,70}$/i.test(rawVersion) ? rawVersion : null;
   if (modelVersion) parts.push("wersja " + modelVersion);
   const usage = payload?.usageMetadata;
-  for (const [key, name] of [["promptTokenCount", "tokeny wejściowe"], ["candidatesTokenCount", "tokeny odpowiedzi"], ["totalTokenCount", "tokeny razem"]] as const) {
+  for (const [key, name] of [["promptTokenCount", "tokeny wejściowe"], ["candidatesTokenCount", "tokeny odpowiedzi"], ["thoughtsTokenCount", "tokeny rozumowania"], ["totalTokenCount", "tokeny razem"]] as const) {
     if (Number.isSafeInteger(usage?.[key]) && usage[key] >= 0) parts.push(name + " " + usage[key]);
   }
   return {line: parts.join("; "), modelVersion};

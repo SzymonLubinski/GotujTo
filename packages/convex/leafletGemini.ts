@@ -29,7 +29,7 @@ export const get = query({
 });
 
 export const update = internalMutation({
-  args: {id: v.id("leafletAnalysisJobs"), status: v.union(v.literal("processing"), v.literal("complete"), v.literal("failed")), resultJson: v.optional(v.string()), error: v.optional(v.string())},
+  args: {id: v.id("leafletAnalysisJobs"), status: v.union(v.literal("processing"), v.literal("complete"), v.literal("failed")), resultJson: v.optional(v.string()), error: v.optional(v.string()), progressJson: v.optional(v.string())},
   handler: async (ctx, {id, ...patch}) => { if (await ctx.db.get(id)) await ctx.db.patch(id, patch); },
 });
 

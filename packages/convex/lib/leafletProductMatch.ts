@@ -11,6 +11,20 @@ export function normalizeLeafletNameVariant(name: string) {
   }).replace(/\s+/g, " ").trim();
 }
 
+// Match only unambiguous catalog names; model output never supplies database IDs.
+export function indexCatalogNames(products: readonly {_id: string; name: string}[]) {
+  const index = new Map<string, string | null>();
+  for (const product of products) {
+    const name = normalizeLeafletProductName(product.name);
+    index.set(name, index.has(name) ? null : product._id);
+  }
+  return index;
+}
+
+export function catalogProductIdForName(name: unknown, index: ReadonlyMap<string, string | null>) {
+  return typeof name === "string" ? index.get(normalizeLeafletProductName(name)) ?? null : null;
+}
+
 export function findRememberedAliasMatches(
   names: string[],
   rules: {normalizedName: string; productId: string}[],
