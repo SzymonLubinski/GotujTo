@@ -55,5 +55,12 @@ test("liczy strony całego PDF bez zmiany zawartości ani obrazów", async () =>
   assert.equal(await exported.getLeafletPdfPageCount(bytes), 23);
   assert.deepEqual(Buffer.from(bytes), before);
   assert.deepEqual(imageStreams(await PDFDocument.load(bytes)), originalImages);
+  for (const [start, count] of [[0, 10], [10, 10], [20, 3]]) {
+    const batch = await exported.makeLeafletPdfBatch(bytes, start);
+    const fragment = await PDFDocument.load(batch.data);
+    assert.equal(fragment.getPageCount(), count);
+    assert.deepEqual(fragment.getPages().map(page => page.getWidth()), Array.from({length: count}, (_, i) => 100 + start + i));
+    assert.deepEqual(imageStreams(fragment), originalImages);
+  }
   await assert.rejects(() => exported.getLeafletPdfPageCount(new Uint8Array([0, 1, 2])));
 });

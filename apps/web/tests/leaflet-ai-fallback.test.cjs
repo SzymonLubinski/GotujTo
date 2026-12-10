@@ -9,7 +9,7 @@ const matchCode = ts.transpileModule(matchSource, {compilerOptions: {module: ts.
 const productMatch = {};
 new Function("exports", matchCode)(productMatch);
 
-function loadAction(fetchMock, usePaidKey = false, filterOffers = offers => ({offers, counts: {excluded: 0, duplicates: 0}}), normalizeOffers = offers => offers, pageCount = 1, pageCounter) {
+function loadAction(fetchMock, usePaidKey = false, filterOffers = offers => ({offers, counts: {excluded: 0, duplicates: 0}}), normalizeOffers = offers => offers, pageCount = 1, makeBatch) {
   const source = fs.readFileSync(path.join(__dirname, "../../../packages/convex/leafletAnalyze.ts"), "utf8");
   const code = ts.transpileModule(source, {compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true}}).outputText;
   const identity = value => value;
@@ -17,7 +17,7 @@ function loadAction(fetchMock, usePaidKey = false, filterOffers = offers => ({of
   const functions = {internalAction: identity, internalMutation: identity, internalQuery: identity, mutation: identity, query: identity};
   const modules = {
     "./_generated/server": functions,
-    "./_generated/api": {internal: {leafletAnalyze: {analyze: "next"}, leafletGemini: {getInternal: "job", getStatus: "status", scheduleNext: "schedule", update: "update", markFailed: "failed", getCurrentProducts: "products"}, leafletIgnored: {getForNames: "ignored"}, leafletAliases: {getForNames: "aliases"}}},
+    "./_generated/api": {internal: {leafletAnalyze: {analyze: "next"}, leafletGemini: {getInternal: "job", getStatus: "status", scheduleNext: "schedule", saveBatchAndSchedule: "saveBatch", update: "update", markFailed: "failed", getCurrentProducts: "products"}, leafletIgnored: {getForNames: "ignored"}, leafletAliases: {getForNames: "aliases"}}},
     "convex/values": {v},
     "../shared/data/stableData": {stores: ["sklep"]},
     "./lib/requireAdmin": {requireAdmin() {}},
@@ -26,7 +26,7 @@ function loadAction(fetchMock, usePaidKey = false, filterOffers = offers => ({of
     "./lib/leafletProductMatch": productMatch,
     "./lib/leafletOfferFilter": {filterLeafletOffers: filterOffers},
     "./lib/leafletNormalization": {normalizeLeafletOffers: normalizeOffers},
-    "./lib/leafletPdf": {getLeafletPdfPageCount: pageCounter ?? (async () => pageCount)},
+    "./lib/leafletPdf": {LEAFLET_BATCH_SIZE: 10, makeLeafletPdfBatch: makeBatch ?? (async (data, startPage) => ({data, startPage, pageCount, endPage: Math.min(startPage + 10, pageCount)}))},
     "./lib/leafletLimits": {MAX_LEAFLET_BYTES: 45 * 1024 * 1024},
     "./products-catalog.json": [{_id: "product", name: "produkt"}],
   };
@@ -48,6 +48,12 @@ function makeContext() {
     scheduler: {runAfter: async (_, name, args) => { assert.equal(name, "next"); queue.push(args); }},
     runQuery: async name => name === "job" ? {...job} : name === "status" ? job.status : [],
     runMutation: async (name, update) => {
+      if (name === "saveBatch") {
+        if (job.status !== "processing" || job.analysisStateJson !== update.expectedState) return false;
+        updates.push(update); Object.assign(job, {analysisStateJson: update.analysisStateJson, progressJson: update.progressJson});
+        queue.push({id: "job", modelIndex: 0});
+        return true;
+      }
       if (name === "schedule") {
         if (job.status !== "processing") return false;
         queue.push(update);
@@ -98,59 +104,108 @@ function compactResult(pageCount, offers = []) {
   }))};
 }
 
-test("cały PDF jest wysyłany bez zmian raz, a sukces nie uruchamia kolejnego modelu", async () => {
-  let uploaded;
-  let generations = 0;
+test("analizuje kolejne części i po ostatniej nie rozpoczyna gazetki od nowa", async () => {
+  const starts = [];
   const fallback = mockFetch({}, []);
   const handler = loadAction(async (url, options = {}) => {
-    if (url === "https://upload.googleapis.com/file") uploaded = Buffer.from(await options.body.arrayBuffer());
-    if (url.includes(":generateContent")) {
-      generations++;
-      const prompt = JSON.parse(options.body).contents[0].parts[0].text;
-      assert.match(prompt, /całą gazetkę/);
-      assert.match(prompt, /95 stron/);
-      return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text: JSON.stringify(compactResult(95, [{page: 95, productName: "Mleko"}]))}]}}]});
-    }
-    return fallback(url, options);
-  }, true, undefined, undefined, 95);
+    if (!url.includes(":generateContent")) return fallback(url, options);
+    const prompt = JSON.parse(options.body).contents[0].parts[0].text;
+    const match = prompt.match(/część (\d+) z (\d+), strony (\d+)–(\d+) z 23/);
+    assert.ok(match);
+    const start = Number(match[3]);
+    starts.push(start);
+    const pageCount = Number(match[4]) - start + 1;
+    const item = {page: pageCount, productName: `Produkt ${start}`};
+    const result = {...compactResult(pageCount, [item]), leafletStartsAt: "2026-12-10", leafletEndsAt: "2026-12-16"};
+    return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text: JSON.stringify(result)}]}}]});
+  }, true, undefined, undefined, 23);
   const ctx = makeContext();
   await runJob(handler, ctx);
-  assert.deepEqual(uploaded, Buffer.from("%PDF-test"));
-  assert.equal(generations, 1);
-  assert.equal(ctx.queue.length, 0);
+  assert.deepEqual(starts, [1, 11, 21]);
   assert.equal(ctx.getJob().status, "complete");
-  assert.equal(JSON.parse(ctx.getJob().resultJson).offers[0].page, 95);
+  assert.deepEqual(JSON.parse(ctx.getJob().resultJson).offers.map(item => item.page), [10, 20, 23]);
+  assert.ok(ctx.updates.some(update => update.progressJson?.includes("część 2 z 3, strony 11–20 z 23")));
+  assert.equal(ctx.queue.length, 0);
 });
 
-test("przesyła oryginalny wielostronicowy PDF w jednym żądaniu", async () => {
+test("przesyła wszystkie strony rzeczywistego PDF w kolejnych częściach", async () => {
   const {createRequire} = require("node:module");
   const convexRequire = createRequire(path.join(__dirname, "../../../packages/convex/package.json"));
   const {PDFDocument} = convexRequire("pdf-lib");
-  const document = await PDFDocument.create();
-  for (let i = 0; i < 23; i++) document.addPage([200 + i, 300]);
-  const original = Buffer.from(await document.save());
-  const helperSource = fs.readFileSync(path.join(__dirname, "../../../packages/convex/lib/leafletPdf.ts"), "utf8");
-  const helperCode = ts.transpileModule(helperSource, {compilerOptions: {module: ts.ModuleKind.CommonJS}}).outputText;
+  const original = await PDFDocument.create();
+  for (let i = 0; i < 23; i++) original.addPage([200 + i, 300]);
+  const bytes = await original.save();
+  const source = fs.readFileSync(path.join(__dirname, "../../../packages/convex/lib/leafletPdf.ts"), "utf8");
+  const code = ts.transpileModule(source, {compilerOptions: {module: ts.ModuleKind.CommonJS}}).outputText;
   const helper = {};
-  new Function("require", "exports", helperCode)(convexRequire, helper);
-  let uploaded;
-  let generations = 0;
+  new Function("require", "exports", code)(convexRequire, helper);
+  const uploaded = [];
   const fallback = mockFetch({}, []);
   const handler = loadAction(async (url, options = {}) => {
-    if (url === "https://upload.googleapis.com/file") uploaded = Buffer.from(await options.body.arrayBuffer());
+    if (url === "https://upload.googleapis.com/file") {
+      const fragment = await PDFDocument.load(await options.body.arrayBuffer());
+      uploaded.push(fragment.getPages().map(page => page.getWidth()));
+    }
     if (url.includes(":generateContent")) {
-      generations++;
-      return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text: JSON.stringify(compactResult(23))}]}}]});
+      const count = uploaded.at(-1).length;
+      return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text: JSON.stringify(compactResult(count))}]}}]});
     }
     return fallback(url, options);
-  }, false, undefined, undefined, undefined, helper.getLeafletPdfPageCount);
+  }, false, undefined, undefined, undefined, helper.makeLeafletPdfBatch);
   const ctx = makeContext();
-  ctx.storage.get = async () => new Blob([original], {type: "application/pdf"});
+  ctx.storage.get = async () => new Blob([bytes], {type: "application/pdf"});
   await runJob(handler, ctx);
   assert.equal(ctx.getJob().status, "complete");
-  assert.deepEqual(uploaded, original);
-  assert.equal(generations, 1);
-  assert.equal(JSON.parse(ctx.getJob().resultJson).source.pageCount, 23);
+  assert.deepEqual(uploaded.map(pages => pages.length), [10, 10, 3]);
+  assert.deepEqual(uploaded.flat(), Array.from({length: 23}, (_, index) => 200 + index));
+});
+
+test("po błędzie drugiej części ponawia od niej, zachowując wyniki pierwszej", async () => {
+  const starts = [];
+  let outage = true;
+  const fallback = mockFetch({}, []);
+  const handler = loadAction(async (url, options = {}) => {
+    if (!url.includes(":generateContent")) return fallback(url, options);
+    const prompt = JSON.parse(options.body).contents[0].parts[0].text;
+    const match = prompt.match(/strony (\d+)–(\d+) z 12/);
+    assert.ok(match);
+    const start = Number(match[1]);
+    starts.push(start);
+    if (start === 11 && outage) return new Response(null, {status: 503});
+    const result = compactResult(Number(match[2]) - start + 1, [{page: 1, productName: start === 1 ? "Mleko" : "Ryż"}]);
+    return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text: JSON.stringify(result)}]}}]});
+  }, true, undefined, undefined, 12);
+  const ctx = makeContext();
+  await runJob(handler, ctx);
+  assert.equal(ctx.getJob().status, "failed");
+  assert.equal(JSON.parse(ctx.getJob().analysisStateJson).nextPage, 10);
+  assert.deepEqual(starts, [1, 11, 11, 11]);
+  outage = false;
+  ctx.resume();
+  while (ctx.queue.length) await handler(ctx, ctx.queue.shift());
+  assert.deepEqual(starts, [1, 11, 11, 11, 11]);
+  assert.deepEqual(JSON.parse(ctx.getJob().resultJson).offers.map(item => [item.page, item.productName]), [[1, "Mleko"], [11, "Ryż"]]);
+});
+
+test("spóźniona kopia części nie planuje ponownie ani nie usuwa PDF aktywnego zadania", async () => {
+  const fallback = mockFetch({}, []);
+  const handler = loadAction(async (url, options = {}) => {
+    if (url.includes(":generateContent")) return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text: JSON.stringify(compactResult(10))}]}}]});
+    return fallback(url, options);
+  }, false, undefined, undefined, 12);
+  const ctx = makeContext();
+  const originalMutation = ctx.runMutation;
+  ctx.runMutation = async (name, args) => {
+    if (name === "saveBatch") ctx.setJob({analysisStateJson: "newer-checkpoint"});
+    return originalMutation(name, args);
+  };
+  let deleted = 0;
+  ctx.storage.delete = async () => { deleted++; };
+  await runJob(handler, ctx);
+  assert.equal(ctx.getJob().analysisStateJson, "newer-checkpoint");
+  assert.equal(ctx.getJob().status, "processing");
+  assert.equal(ctx.queue.length, 0);
+  assert.equal(deleted, 0);
 });
 
 test("po trzech błędach analiza kończy się bez użycia płatnego klucza", async () => {
@@ -180,7 +235,7 @@ test("stare zadanie podzielone na partie nie uruchamia nowego zapytania automaty
   await loadAction(mockFetch({}, requests), true)(ctx, {id: "job", modelIndex: 0});
   assert.equal(requests.length, 0);
   assert.equal(ctx.getJob().status, "failed");
-  assert.match(ctx.getJob().error, /Wcześniejszy podział na części został wyłączony/);
+  assert.match(ctx.getJob().error, /Zapis pochodzi ze starszej wersji analizy/);
 });
 
 test("sukces darmowego modelu nie uruchamia płatnego", async () => {
@@ -232,7 +287,7 @@ test("diagnostyka odróżnia liczbę ofert modelu od wyników po filtrowaniu", a
   const handler = loadAction(async (url, options) => {
     if (url.includes(":generateContent")) {
       const request = JSON.parse(options.body);
-      assert.match(request.contents[0].parts[0].text, /Przejrzyj kolejno wszystkie strony gazetki/);
+      assert.match(request.contents[0].parts[0].text, /Przejrzyj kolejno wszystkie strony przesłanego fragmentu/);
       return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text: JSON.stringify(compactResult(6, [{page: 1, productName: "Mleko"}, {page: 4, productName: "Ser"}, {page: 4, productName: "Jogurt"}]))}]}}]});
     }
     return fallbackFetch(url, options);

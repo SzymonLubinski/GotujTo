@@ -9,7 +9,7 @@ import {catalogProductIdForName, filterIgnoredLeafletOffers, indexCatalogNames, 
 import {filterLeafletOffers} from "./lib/leafletOfferFilter";
 import {normalizeLeafletOffers} from "./lib/leafletNormalization";
 import {MAX_LEAFLET_BYTES} from "./lib/leafletLimits";
-import {getLeafletPdfPageCount} from "./lib/leafletPdf";
+import {LEAFLET_BATCH_SIZE, makeLeafletPdfBatch} from "./lib/leafletPdf";
 import productsCatalog from "./products-catalog.json";
 
 const internalJobs = (internal as any).leafletGemini;
@@ -33,7 +33,7 @@ export const analyze = internalAction({
     try { if (job.status === "processing" && job.progressJson) previous = JSON.parse(job.progressJson); }
     catch { /* Older or damaged progress logs must not leave the job stuck. */ }
     let invalidState = false;
-    let state: {mode?: string; nextPage?: number; pageCount: number | null; leafletStartsAt: string | null; leafletEndsAt: string | null; offers: Record<string, unknown>[]; usedModel?: string; modelVersion?: string | null} = {pageCount: null, leafletStartsAt: null, leafletEndsAt: null, offers: []};
+    let state: {mode?: string; nextPage?: number; pageCount: number | null; leafletStartsAt: string | null; leafletEndsAt: string | null; offers: Record<string, unknown>[]; usedModel?: string; modelVersion?: string | null} = {nextPage: 0, pageCount: null, leafletStartsAt: null, leafletEndsAt: null, offers: []};
     try { if (job.analysisStateJson) state = JSON.parse(job.analysisStateJson); }
     catch { invalidState = true; }
     const trace: string[] = Array.isArray(previous?.events) ? previous.events.filter((event: unknown): event is string => typeof event === "string") : [];
@@ -42,10 +42,11 @@ export const analyze = internalAction({
     let modelVersion: string | null = null;
     let usedModel: string = LEAFLET_MODEL;
     let stage = "przygotowanie";
+    let batchLabel = "";
     let continuing = false;
     let pdfReady = !!job.analysisStateJson;
     let retained = false;
-    function progressJson() { return JSON.stringify({stage, models, events: trace.slice(-30)}); }
+    function progressJson() { return JSON.stringify({stage: batchLabel ? `${batchLabel} · ${stage}` : stage, models, events: trace.slice(-30)}); }
     async function publishProgress() {
       if (!await ctx.runMutation(internalJobs.update, {id, status: "processing", progressJson: progressJson()})) throw new AnalysisStopped();
     }
@@ -98,7 +99,10 @@ export const analyze = internalAction({
       if (signature !== "%PDF-") throw new PublicError("Przesłany plik nie jest plikiem PDF.");
       pdfReady = true;
       if (modelIndex >= GOOGLE_MODELS.length) throw new PublicError("Płatny model został wyłączony. Ponów analizę, aby użyć wyłącznie darmowych modeli.");
-      if (job.analysisStateJson && state.mode !== "whole") throw new PublicError("Wcześniejszy podział na części został wyłączony. Ponów analizę całej gazetki.");
+      if (job.analysisStateJson && state.mode !== "whole" && state.mode !== "batched-v1") throw new PublicError("Zapis pochodzi ze starszej wersji analizy. Ponów analizę gazetki.");
+      if (state.mode === "batched-v1" && (!Number.isInteger(state.nextPage) || state.nextPage! < 1 || state.pageCount === null || state.nextPage! >= state.pageCount)) {
+        throw new PublicError("Nie można odczytać zapisanego postępu analizy. Odrzuć go i rozpocznij analizę ponownie.");
+      }
       const catalogById = new Map(productsCatalog.map(product => [product._id, product.name]));
       if (!catalogById.size || catalogById.size !== productsCatalog.length || productsCatalog.some(product => typeof product._id !== "string" || !product._id || typeof product.name !== "string" || !product.name)) {
         throw new PublicError("Plik katalogu produktów jest nieprawidłowy.");
@@ -114,12 +118,15 @@ export const analyze = internalAction({
       } else {
       stage = "przygotowanie stron PDF";
       await publishProgress();
-      let pageCount: number;
-      try { pageCount = await getLeafletPdfPageCount(new Uint8Array(await sourcePdf.arrayBuffer())); }
+      let batch: Awaited<ReturnType<typeof makeLeafletPdfBatch>>;
+      try { batch = await makeLeafletPdfBatch(new Uint8Array(await sourcePdf.arrayBuffer()), state.nextPage ?? 0); }
       catch { throw new PublicError("Nie udało się odczytać stron PDF. Sprawdź, czy plik nie jest uszkodzony lub zabezpieczony hasłem."); }
-      const pdf = sourcePdf;
+      if (state.pageCount !== null && state.pageCount !== batch.pageCount) throw new PublicError("Liczba stron PDF zmieniła się podczas analizy.");
+      const {pageCount} = batch;
+      const pdf = new Blob([Uint8Array.from(batch.data).buffer], {type: "application/pdf"});
       const pdfSize = pdf.size;
-      const range = `cała gazetka (${pageCount} stron)`;
+      const range = `część ${Math.floor(batch.startPage / LEAFLET_BATCH_SIZE) + 1} z ${Math.ceil(pageCount / LEAFLET_BATCH_SIZE)}, strony ${batch.startPage + 1}–${batch.endPage} z ${pageCount}`;
+      batchLabel = range;
       if (modelIndex === 0) trace.push(`Rozpoczęto analizę: ${range}.`);
       const base = "https://generativelanguage.googleapis.com";
       type GoogleFile = {name?: string; uri?: string; state?: string};
@@ -187,11 +194,11 @@ export const analyze = internalAction({
       const calendar = leafletCalendar(new Date());
       const upcomingDays = calendar.map(day => `${day.weekday}: ${day.date}`).join(", ");
       const unambiguousNames = [...catalogNames.values()].flatMap(id => id ? [catalogById.get(id)!] : []);
-      const catalogPrompt = `Przeanalizuj całą gazetkę sklepu ${job.store}, ${range}. Dziś w Polsce: ${calendar[0].date} (${calendar[0].weekday}); najbliższe dni: ${upcomingDays}.
-Przejrzyj kolejno wszystkie strony gazetki, również gęsto wypełnione ofertami. Dla każdej strony znajdź wszystkie pasujące oferty; nie wybieraj przykładów i nie kończ po znalezieniu kilku produktów. Każdy odrębny produkt promocyjny zwróć jako osobną ofertę. pageCount to liczba stron PDF (${pageCount}), a p to numer strony od 1.
+      const catalogPrompt = `Przeanalizuj fragment gazetki sklepu ${job.store}, ${range}. Dziś w Polsce: ${calendar[0].date} (${calendar[0].weekday}); najbliższe dni: ${upcomingDays}.
+Przejrzyj kolejno wszystkie strony przesłanego fragmentu, również gęsto wypełnione ofertami. Dla każdej strony znajdź wszystkie pasujące oferty; nie wybieraj przykładów i nie kończ po znalezieniu kilku produktów. Każdy odrębny produkt promocyjny zwróć jako osobną ofertę. pageCount to liczba stron fragmentu (${batch.endPage - batch.startPage}), a p to numer strony w przesłanym fragmencie od 1.
 Wybieraj spożywcze składniki posiłków. Pomiń alkohol; gotowe dania (w tym gotowe pierogi, krokiety, pizza, lasagne i zupki chińskie), pączki, gotowe ciasta (makowiec, sernik, babka, piernik, zawijaniec z orzechami), słodycze, batony, wafelki, chipsy i chrupki; chleb i bułki; jogurty i serki Danio; kawę, herbatę, colę, Sprite i Fantę; kosmetyki, środki higieny i czyszczące. Zwykłe składniki, np. mleko, masło, śmietana, sery do gotowania, mąka i konserwy, są dozwolone. Nie wykluczaj surowego składnika tylko dlatego, że służy do przygotowania dania, np. ciasta na pierogi.
 Uwzględnij każdą pasującą ofertę oznaczoną jako promocyjna, także bez podanej ceny regularnej lub wartości rabatu: na przykład „Super cena”, „taniej o 20%” i cena z kartą lojalnościową lub aplikacją. Nie zapisuj ani nie wyliczaj cen. Powtórzoną ofertę tego samego produktu i warunków zwróć raz; zachowaj oferty różniące się warunkami lub terminem.
-leafletStartsAt i leafletEndsAt to zakres całej gazetki odczytany z pierwszej strony. Sprawdź daty przy każdej ofercie oraz nagłówki strony. Gdy obowiązuje odrębny termin, ustaw h=true oraz wpisz go w s i e. Jeśli oferta nie ma własnego terminu, ustaw h=false i s=e=null: system przypisze jej zakres całej gazetki. Nie wykluczaj oferty tylko z powodu braku osobnych dat.
+leafletStartsAt i leafletEndsAt to zakres całej gazetki z pierwszej strony. ${batch.startPage === 0 ? "Odczytaj zakres z pierwszej strony przesłanego fragmentu." : `Zakres z pierwszej strony gazetki: ${state.leafletStartsAt ?? "brak odczytu"} – ${state.leafletEndsAt ?? "brak odczytu"}; powtórz te wartości w leafletStartsAt i leafletEndsAt.`} Sprawdź daty przy każdej ofercie oraz nagłówki strony. Gdy obowiązuje odrębny termin, ustaw h=true oraz wpisz go w s i e. Jeśli oferta nie ma własnego terminu, ustaw h=false i s=e=null: system przypisze jej zakres całej gazetki. Nie wykluczaj oferty tylko z powodu braku osobnych dat.
 Daty podawaj YYYY-MM-DD. Użyj podanego roku, a gdy go brak, ustal go z kontekstu, uwzględniając, że gazetka mogła zacząć się przed dzisiaj. Dzień tygodnia bez daty przypisz do terminu obowiązywania gazetki, a jeśli tego terminu nie ustalono, do najbliższego nadchodzącego wystąpienia według kalendarza powyżej. Koniec nie może poprzedzać początku; nie wymyślaj dat, których nie da się ustalić.
 Pola każdej oferty: p=numer strony od 1; n=nazwa z gazetki; m=dokładna nazwa z katalogu lub null bez jednoznacznego dopasowania; c=warunki promocji, w tym wymogi karty, aplikacji i liczby sztuk, lub null; u=gramatura; s=data początku własnego terminu; e=data końca; h=czy oferta ma własny termin. Nieznane wartości to null, z wyjątkiem h.
 Katalog nazw: ` + JSON.stringify(unambiguousNames);
@@ -251,11 +258,11 @@ Katalog nazw: ` + JSON.stringify(unambiguousNames);
           const nullableText = (value: unknown) => value === null || typeof value === "string";
           if (!nullableText(result.leafletStartsAt) || !nullableText(result.leafletEndsAt)) throw new Error("invalid leaflet dates");
           result.offers = result.offers.map((offer: any) => {
-            if (!offer || !Number.isInteger(offer.p) || offer.p < 1 || offer.p > pageCount ||
+            if (!offer || !Number.isInteger(offer.p) || offer.p < 1 || offer.p > batch.endPage - batch.startPage ||
                 typeof offer.n !== "string" || !offer.n.trim() || !nullableText(offer.m) ||
                 !nullableText(offer.c) || !nullableText(offer.u) || !nullableText(offer.s) || !nullableText(offer.e) ||
                 typeof offer.h !== "boolean") throw new Error("invalid offer");
-            return {page: offer.p, productName: offer.n, matchedProductName: offer.m,
+            return {page: batch.startPage + offer.p, productName: offer.n, matchedProductName: offer.m,
               promotionDescription: offer.c, unit: offer.u, startsAt: offer.s, endsAt: offer.e, hasOwnDate: offer.h};
           });
           await finish("success", diagnostic + "; ofert: " + result.offers.length);
@@ -276,12 +283,22 @@ Katalog nazw: ` + JSON.stringify(unambiguousNames);
         return;
       }
       if (!Array.isArray(parsed.offers) || !Number.isInteger(parsed.pageCount) || parsed.pageCount < 1) throw new PublicError("AI zwróciło nieprawidłowy wynik.");
-      if (parsed.offers.length > 2000) throw new PublicError("Wynik zawiera więcej niż 2000 ofert; nie można go wyświetlić w formularzu.");
-      trace.push(`Zakończono ${range}; znaleziono ${parsed.offers.length} ofert.`);
-      const analysisStateJson = JSON.stringify({mode: "whole", pageCount, leafletStartsAt: parsed.leafletStartsAt, leafletEndsAt: parsed.leafletEndsAt, offers: parsed.offers, usedModel, modelVersion});
+      const allOffers = [...state.offers, ...parsed.offers];
+      if (allOffers.length > 2000) throw new PublicError("Wynik zawiera więcej niż 2000 ofert; nie można go wyświetlić w formularzu.");
+      const leafletStartsAt = batch.startPage === 0 ? parsed.leafletStartsAt : state.leafletStartsAt;
+      const leafletEndsAt = batch.startPage === 0 ? parsed.leafletEndsAt : state.leafletEndsAt;
+      trace.push(`Zakończono ${range}; znaleziono ${parsed.offers.length} ofert, łącznie ${allOffers.length}.`);
+      const complete = batch.endPage === pageCount;
+      const analysisStateJson = JSON.stringify({mode: complete ? "whole" : "batched-v1", nextPage: batch.endPage, pageCount, leafletStartsAt, leafletEndsAt, offers: allOffers, usedModel, modelVersion});
       if (analysisStateJson.length > 900000) throw new PublicError("Wynik analizy jest zbyt duży.");
+      if (!complete) {
+        stage = "zakończono; przygotowanie następnej części";
+        if (!await ctx.runMutation(internalJobs.saveBatchAndSchedule, {id, ...(job.analysisStateJson !== undefined ? {expectedState: job.analysisStateJson} : {}), analysisStateJson, progressJson: progressJson()})) throw new AnalysisStopped();
+        continuing = true;
+        return;
+      }
       if (!await ctx.runMutation(internalJobs.update, {id, status: "processing", analysisStateJson, progressJson: progressJson()})) throw new AnalysisStopped();
-      parsed = {...parsed, pageCount};
+      parsed = {pageCount, leafletStartsAt, leafletEndsAt, offers: allOffers};
       }
       parsed.offers = normalizeLeafletOffers(parsed.offers, parsed.leafletStartsAt, parsed.leafletEndsAt);
       const allNormalizedNames = [...new Set<string>(parsed.offers
@@ -328,7 +345,7 @@ Katalog nazw: ` + JSON.stringify(unambiguousNames);
       stage = "analiza zakończona";
       if (!await ctx.runMutation(internalJobs.update, {id, status: "complete", resultJson, analysisStateJson: "", progressJson: progressJson()})) throw new AnalysisStopped();
     } catch (error) {
-      if (error instanceof AnalysisStopped) return;
+      if (error instanceof AnalysisStopped) { retained = true; return; }
       const message = error instanceof PublicError ? error.message : error instanceof AnalysisControlError ? "Nie udało się sprawdzić stanu zadania. Analiza została przerwana, aby nie wysyłać kolejnych zapytań." : "Błąd analizy lub komunikacji z usługą AI.";
       const details = ["Model: " + usedModel, "Etap: " + stage, ...trace];
       for (const entry of models) {

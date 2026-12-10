@@ -368,7 +368,7 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
                 {jobId && jobStatus !== "failed" && <p className="text-xs text-muted-foreground">Zatrzymanie usuwa nieukończoną analizę i zapisany postęp. Zapytanie już wysłane do Gemini może zostać rozliczone.</p>}
                 {jobStatus === "cancelled" && <p role="status" className="text-sm text-muted-foreground">Analiza zatrzymana. Wysłane wcześniej zapytanie do Gemini może zostać rozliczone.</p>}
                 {jobId && jobStatus === "failed" && resumeExpiresAt !== null && <div className="space-y-2 rounded-lg border p-3">
-                    <p className="text-sm text-muted-foreground">{now < resumeExpiresAt ? "PDF i ewentualny wynik zostaną zachowane przez 24 godziny od błędu." : "Czas na ponowienie analizy minął."}</p>
+                    <p className="text-sm text-muted-foreground">{now < resumeExpiresAt ? "PDF i wyniki ukończonych części zostaną zachowane przez 24 godziny od błędu. Ponowienie rozpocznie się od nieudanej części." : "Czas na ponowienie analizy minął."}</p>
                     <div className="flex flex-wrap gap-2">
                         {now < resumeExpiresAt && <Button type="button" disabled={resumeBusy} onClick={resumeAnalysis}>{resumeBusy ? "Przetwarzanie..." : "Ponów analizę"}</Button>}
                         <Button type="button" variant="outline" disabled={resumeBusy} onClick={discardAnalysis}>Odrzuć zapisany postęp</Button>

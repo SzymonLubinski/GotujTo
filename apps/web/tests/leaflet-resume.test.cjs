@@ -77,6 +77,27 @@ test("ponowienie usuwa dawny zapis partii i nie łączy go z nową analizą cał
   assert.deepEqual(ctx.scheduled[0].args, {id: "job", modelIndex: 0});
 });
 
+test("ponowienie zachowuje nowy zapis ukończonej części", async () => {
+  const checkpoint = JSON.stringify({mode: "batched-v1", nextPage: 10, pageCount: 95, offers: [{productName: "Mleko"}]});
+  const ctx = makeContext({status: "failed", resumeExpiresAt: Date.now() + 100000, analysisStateJson: checkpoint});
+  assert.deepEqual(await functions.resume.handler(ctx, {adminSecret: "admin", id: "job"}), {ok: true});
+  assert.equal(ctx.job.analysisStateJson, checkpoint);
+});
+
+test("zapis części i planowanie następnej wymagają aktywnego zadania", async () => {
+  const ctx = makeContext();
+  const args = {id: "job", expectedState: ctx.job.analysisStateJson, analysisStateJson: "checkpoint", progressJson: "progress"};
+  assert.equal(await functions.saveBatchAndSchedule.handler(ctx, args), true);
+  assert.equal(ctx.job.analysisStateJson, "checkpoint");
+  assert.deepEqual(ctx.scheduled[0].args, {id: "job", modelIndex: 0});
+  assert.equal(await functions.saveBatchAndSchedule.handler(ctx, args), false);
+  assert.equal(ctx.scheduled.length, 1);
+  ctx.job.status = "cancelled";
+  assert.equal(await functions.saveBatchAndSchedule.handler(ctx, {...args, analysisStateJson: "zmieniony"}), false);
+  assert.equal(ctx.job.analysisStateJson, "checkpoint");
+  assert.equal(ctx.scheduled.length, 1);
+});
+
 test("nie można zaplanować dawnego płatnego modelu", async () => {
   const ctx = makeContext();
   assert.equal(await functions.scheduleNext.handler(ctx, {id: "job", modelIndex: 3}), false);

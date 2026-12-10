@@ -64,6 +64,18 @@ export const scheduleNext = internalMutation({
   },
 });
 
+// Persist the completed batch and schedule its successor atomically.
+export const saveBatchAndSchedule = internalMutation({
+  args: {id: v.id("leafletAnalysisJobs"), expectedState: v.optional(v.string()), analysisStateJson: v.string(), progressJson: v.string()},
+  handler: async (ctx, {id, expectedState, analysisStateJson, progressJson}) => {
+    const job = await ctx.db.get(id);
+    if (!job || job.status !== "processing" || job.analysisStateJson !== expectedState) return false;
+    await ctx.db.patch(id, {analysisStateJson, progressJson});
+    await ctx.scheduler.runAfter(0, (internal as any).leafletAnalyze.analyze, {id, modelIndex: 0});
+    return true;
+  },
+});
+
 export const cancel = mutation({
   args: {adminSecret: v.string(), id: v.id("leafletAnalysisJobs")},
   handler: async (ctx, {adminSecret, id}) => {
@@ -108,7 +120,7 @@ export const resume = mutation({
     if (!await ctx.db.system.get("_storage", job.storageId)) return {ok: false as const, reason: "file_missing" as const};
     let analysisStateJson = job.analysisStateJson;
     if (analysisStateJson) {
-      try { if (JSON.parse(analysisStateJson)?.mode !== "whole") analysisStateJson = undefined; }
+      try { if (!["whole", "batched-v1"].includes(JSON.parse(analysisStateJson)?.mode)) analysisStateJson = undefined; }
       catch { analysisStateJson = undefined; }
     }
     await ctx.db.patch(id, {status: "processing", error: undefined, resumeExpiresAt: undefined, analysisStateJson});
