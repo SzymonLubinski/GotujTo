@@ -29,16 +29,17 @@ export const analyze = internalAction({
     if (!Number.isInteger(modelIndex) || modelIndex < 0 || modelIndex > 3 || !job || !["queued", "processing"].includes(job.status) || (modelIndex > 0 && job.status !== "processing")) return;
     const remoteFiles: {name: string; key: string}[] = [];
     const previous = job.status === "processing" && job.progressJson ? JSON.parse(job.progressJson) : null;
-    const state: {nextPage: number; pageCount: number | null; leafletStartsAt: string | null; leafletEndsAt: string | null; offers: Record<string, unknown>[]} = job.analysisStateJson ? JSON.parse(job.analysisStateJson) : {nextPage: 0, pageCount: null, leafletStartsAt: null, leafletEndsAt: null, offers: []};
+    const state: {nextPage: number; pageCount: number | null; leafletStartsAt: string | null; leafletEndsAt: string | null; offers: Record<string, unknown>[]; usedModel?: string; modelVersion?: string | null} = job.analysisStateJson ? JSON.parse(job.analysisStateJson) : {nextPage: 0, pageCount: null, leafletStartsAt: null, leafletEndsAt: null, offers: []};
     const trace: string[] = previous?.events ?? [];
     const models: {model: string; status: "waiting" | "running" | "success" | "failed" | "skipped"; startedAt: number | null; finishedAt: number | null; detail: string}[] = modelIndex > 0 && previous?.models ? previous.models : [...GOOGLE_MODELS, PAID_MODEL].map(model => ({model, status: "waiting", startedAt: null, finishedAt: null, detail: ""}));
     let modelVersion: string | null = null;
     let usedModel: string = LEAFLET_MODEL;
     let stage = "przygotowanie";
     let continuing = false;
+    let batchReady = !!job.analysisStateJson;
+    let retained = false;
     function progressJson() { return JSON.stringify({stage, models, events: trace.slice(-30)}); }
     async function publishProgress() { await ctx.runMutation(internalJobs.update, {id, status: "processing", progressJson: progressJson()}); }
-    await publishProgress();
     async function record(response: Response, label: string, started: number) {
       const diagnostic = await inspectGeminiResponse(response, label, Date.now() - started);
       trace.push(diagnostic.line);
@@ -48,16 +49,31 @@ export const analyze = internalAction({
     }
     const key = process.env.GEMINI_API_KEY;
     try {
+      await publishProgress();
       const sourcePdf = await ctx.storage.get(job.storageId);
       if (!sourcePdf || sourcePdf.size < 5 || sourcePdf.size > MAX_BYTES) throw new PublicError("Plik PDF jest niedostępny lub przekracza 45 MiB.");
       const signature = new TextDecoder().decode(await sourcePdf.slice(0, 5).arrayBuffer());
       if (signature !== "%PDF-") throw new PublicError("Przesłany plik nie jest plikiem PDF.");
+      const catalogById = new Map(productsCatalog.map(product => [product._id, product.name]));
+      if (!catalogById.size || catalogById.size !== productsCatalog.length || productsCatalog.some(product => typeof product._id !== "string" || !product._id || typeof product.name !== "string" || !product.name)) {
+        throw new PublicError("Plik katalogu produktów jest nieprawidłowy.");
+      }
+      const catalogNames = indexCatalogNames(productsCatalog);
+      let parsed: any = null;
+      if (state.pageCount !== null && state.nextPage === state.pageCount) {
+        batchReady = true;
+        usedModel = state.usedModel ?? usedModel;
+        modelVersion = state.modelVersion ?? null;
+        parsed = {pageCount: state.pageCount, leafletStartsAt: state.leafletStartsAt, leafletEndsAt: state.leafletEndsAt, offers: state.offers};
+        trace.push("Wznowiono przetwarzanie ukończonych partii bez ponownego wywołania AI.");
+      } else {
       stage = "przygotowanie stron PDF";
       await publishProgress();
       let batch: Awaited<ReturnType<typeof makeLeafletPdfBatch>>;
       try { batch = await makeLeafletPdfBatch(new Uint8Array(await sourcePdf.arrayBuffer()), state.nextPage); }
       catch { throw new PublicError("Nie udało się odczytać stron PDF. Sprawdź, czy plik nie jest uszkodzony lub zabezpieczony hasłem."); }
       if (state.pageCount !== null && state.pageCount !== batch.pageCount) throw new PublicError("Liczba stron PDF zmieniła się podczas analizy.");
+      batchReady = true;
       const pdf = new Blob([Uint8Array.from(batch.data).buffer], {type: "application/pdf"});
       const pdfSize = pdf.size;
       const range = `strony ${batch.startPage + 1}–${batch.endPage} z ${batch.pageCount}`;
@@ -106,16 +122,29 @@ export const analyze = internalAction({
       const label = modelIndex === 3 ? "Gemini płatne" : "Gemini darmowe";
       if (!generationKey) throw new PublicError(modelIndex === 3 ? "Darmowa analiza Gemini nie powiodła się. Płatny model nie jest skonfigurowany." : "Darmowe Gemini nie jest skonfigurowane.");
       if (modelIndex === 3 && paidKey === key) throw new PublicError("Płatny model wymaga osobnego klucza z projektu płatnego Gemini.");
+      const selectedModel = modelIndex === 3 ? PAID_MODEL : GOOGLE_MODELS[modelIndex];
+      const uploadStartedAt = Date.now();
       let file: GoogleFile;
       try { file = await uploadGooglePdf(generationKey, label); }
-      catch { throw new PublicError("Nie udało się przygotować PDF w projekcie " + label + "."); }
+      catch {
+        usedModel = selectedModel;
+        const detail = `Nie udało się przygotować PDF: ${range}.`;
+        const entry = models[modelIndex];
+        entry.model = selectedModel;
+        entry.status = "failed";
+        entry.startedAt = uploadStartedAt;
+        entry.finishedAt = Date.now();
+        entry.detail = detail;
+        trace.push(`${label}: ${detail}`);
+        if (modelIndex === 3) throw new PublicError("Wyczerpano próby analizy Gemini; ostatnia próba przygotowania PDF nie powiodła się. Sprawdź szczegóły w logach.");
+        stage = "przygotowanie następnego modelu";
+        await publishProgress();
+        await ctx.scheduler.runAfter(0, (internal as any).leafletAnalyze.analyze, {id, modelIndex: modelIndex + 1});
+        continuing = true;
+        return;
+      }
       const calendar = leafletCalendar(new Date());
       const upcomingDays = calendar.map(day => `${day.weekday}: ${day.date}`).join(", ");
-      const catalogById = new Map(productsCatalog.map(product => [product._id, product.name]));
-      if (!catalogById.size || catalogById.size !== productsCatalog.length || productsCatalog.some(product => typeof product._id !== "string" || !product._id || typeof product.name !== "string" || !product.name)) {
-        throw new PublicError("Plik katalogu produktów jest nieprawidłowy.");
-      }
-      const catalogNames = indexCatalogNames(productsCatalog);
       const unambiguousNames = [...catalogNames.values()].flatMap(id => id ? [catalogById.get(id)!] : []);
       const catalogPrompt = `Przeanalizuj fragment gazetki sklepu ${job.store}, oryginalne ${range}. Dziś w Polsce: ${calendar[0].date} (${calendar[0].weekday}); najbliższe dni: ${upcomingDays}.
 Przejrzyj kolejno wszystkie strony tego fragmentu, również gęsto wypełnione ofertami. Dla każdej strony znajdź wszystkie pasujące oferty; nie wybieraj przykładów i nie kończ po znalezieniu kilku produktów. Każdy odrębny produkt promocyjny zwróć jako osobną ofertę. pageCount to liczba stron przesłanego fragmentu (${batch.endPage - batch.startPage}), a p to numer strony w tym fragmencie od 1.
@@ -127,7 +156,6 @@ Pola każdej oferty: p=numer strony od 1; n=nazwa z gazetki; m=dokładna nazwa z
 Katalog nazw: ` + JSON.stringify(unambiguousNames);
       const nullableString = {type: ["string", "null"]};
       const responseJsonSchema = {type: "object", properties: {pageCount: {type: "integer"}, leafletStartsAt: nullableString, leafletEndsAt: nullableString, offers: {type: "array", items: {type: "object", properties: {p: {type: "integer"}, n: {type: "string"}, m: nullableString, c: nullableString, u: nullableString, s: nullableString, e: nullableString, h: {type: "boolean"}}, required: ["p", "n", "m", "c", "u", "s", "e", "h"]}}}, required: ["pageCount", "leafletStartsAt", "leafletEndsAt", "offers"]};
-      let parsed: any = null;
       async function generateGoogle(model: string, generationKey: string, uploaded: GoogleFile, label: string, timeoutMs: number): Promise<any | null> {
         usedModel = model;
         stage = `Analiza: ${range} — oczekiwanie na ${model}`;
@@ -198,7 +226,7 @@ Katalog nazw: ` + JSON.stringify(unambiguousNames);
           return null;
         }
       }
-      parsed = await generateGoogle(modelIndex === 3 ? PAID_MODEL : GOOGLE_MODELS[modelIndex], generationKey, file, label, MODEL_TIMEOUT_MS);
+      parsed = await generateGoogle(selectedModel, generationKey, file, label, MODEL_TIMEOUT_MS);
       if (!parsed) {
         if (modelIndex === 3) throw new PublicError("Płatny model Gemini nie zakończył analizy. Sprawdź szczegóły w logach.");
         stage = "przygotowanie następnego modelu";
@@ -213,16 +241,18 @@ Katalog nazw: ` + JSON.stringify(unambiguousNames);
       const leafletStartsAt = batch.startPage === 0 ? parsed.leafletStartsAt : state.leafletStartsAt;
       const leafletEndsAt = batch.startPage === 0 ? parsed.leafletEndsAt : state.leafletEndsAt;
       trace.push(`Zakończono ${range}; znaleziono ${parsed.offers.length} ofert; łącznie ${allOffers.length}.`);
+      const analysisStateJson = JSON.stringify({nextPage: batch.endPage, pageCount: batch.pageCount, leafletStartsAt, leafletEndsAt, offers: allOffers, usedModel, modelVersion});
+      if (analysisStateJson.length > 900000) throw new PublicError("Wynik analizy jest zbyt duży.");
+      await ctx.runMutation(internalJobs.update, {id, status: "processing", analysisStateJson, progressJson: progressJson()});
       if (batch.endPage < batch.pageCount) {
-        const analysisStateJson = JSON.stringify({nextPage: batch.endPage, pageCount: batch.pageCount, leafletStartsAt, leafletEndsAt, offers: allOffers});
-        if (analysisStateJson.length > 900000) throw new PublicError("Wynik analizy jest zbyt duży.");
         stage = `Zakończono ${range}; przygotowanie kolejnej części`;
-        await ctx.runMutation(internalJobs.update, {id, status: "processing", analysisStateJson, progressJson: progressJson()});
+        await publishProgress();
         await ctx.scheduler.runAfter(0, (internal as any).leafletAnalyze.analyze, {id, modelIndex: 0});
         continuing = true;
         return;
       }
       parsed = {pageCount: batch.pageCount, leafletStartsAt, leafletEndsAt, offers: allOffers};
+      }
       parsed.offers = normalizeLeafletOffers(parsed.offers, parsed.leafletStartsAt, parsed.leafletEndsAt);
       const allNormalizedNames = [...new Set<string>(parsed.offers
         .map((offer: Record<string, unknown>) => typeof offer.productName === "string" ? normalizeLeafletProductName(offer.productName) : "")
@@ -275,10 +305,12 @@ Katalog nazw: ` + JSON.stringify(unambiguousNames);
         if (entry.status === "running") { entry.status = "failed"; entry.finishedAt = Date.now(); entry.detail = message; }
       }
       stage = "analiza zakończona błędem";
-      await ctx.runMutation(internalJobs.update, {id, status: "failed", error: message + "\n\nDiagnostyka:\n" + details.join("\n"), analysisStateJson: "", progressJson: progressJson()});
+      // If marking the failure itself fails, do not delete the only saved copy.
+      retained = batchReady;
+      retained = await ctx.runMutation(internalJobs.markFailed, {id, error: message + "\n\nDiagnostyka:\n" + details.join("\n"), progressJson: progressJson(), resumable: batchReady});
     } finally {
       for (const remote of remoteFiles) { try { await fetch(`https://generativelanguage.googleapis.com/v1beta/${remote.name}`, {method: "DELETE", headers: {"x-goog-api-key": remote.key}}); } catch { /* Provider also expires uploaded files. */ } }
-      if (!continuing) { try { await ctx.storage.delete(job.storageId); } catch { /* Cleanup is best effort. */ } }
+      if (!continuing && !retained) { try { await ctx.storage.delete(job.storageId); } catch { /* Cleanup is best effort. */ } }
     }
   },
 });

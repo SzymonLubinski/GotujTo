@@ -1,15 +1,16 @@
 "use client"
 
 import { useState } from "react"
-import { FormProvider, useFieldArray, useForm } from "react-hook-form"
+import { Controller, FormProvider, useFieldArray, useForm, useFormContext, useWatch } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
-import { Plus, Trash2 } from "lucide-react"
+import { ChevronDown, Plus, Trash2 } from "lucide-react"
 import type { Id } from "@gotujto/convex/_generated/dataModel"
-import { dealsFormSchema, type DealsFormValues } from "@/lib/schemas/deals"
-import {DateTimeController, InputController} from "@/components/controllers";
+import { dealSchema, dealsFormSchema, type DealsFormValues } from "@/lib/schemas/deals"
+import {InputController} from "@/components/controllers";
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { FieldGroup } from "@/components/ui/field"
+import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card"
+import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
+import { Input } from "@/components/ui/input"
 import ProductInputController from "@/components/controllers/ProductInputController";
 import {addDealsAction, rememberLeafletProductAction} from "@/app/actions";
 import LeafletImport, {type LeafletOffer, type LeafletResult} from "./LeafletImport"
@@ -36,6 +37,19 @@ function createInitialDeal(): DealsFormValues["deals"][number] {
     }
 }
 
+function DealDateController({name, label}: {name: `deals.${number}.startsAt` | `deals.${number}.endsAt`; label: string}) {
+    const {control} = useFormContext<DealsFormValues>()
+    return <Controller control={control} name={name} render={({field, fieldState}) => (
+        <Field data-invalid={fieldState.invalid}>
+            <FieldLabel htmlFor={name}>{label}</FieldLabel>
+            <Input {...field} id={name} type="date" value={field.value?.slice(0, 10) ?? ""}
+                   onChange={event => field.onChange(event.target.value ? `${event.target.value}T00:00` : "")}
+                   aria-invalid={fieldState.invalid} />
+            {fieldState.invalid && <FieldError errors={[fieldState.error]} />}
+        </Field>
+    )} />
+}
+
 export default function DealsForm() {
     const [initialValues] = useState<DealsFormValues>(() => ({deals: [createInitialDeal()]}))
     const [submitError, setSubmitError] = useState<string | null>(null)
@@ -44,6 +58,8 @@ export default function DealsForm() {
     const [savingMatch, setSavingMatch] = useState<string | null>(null)
     const [matchMessages, setMatchMessages] = useState<Record<string, {ok: boolean; message: string} | undefined>>({})
     const [bulkStore, setBulkStore] = useState<DealsFormValues["deals"][number]["store"] | "">("")
+    const [expandedDeals, setExpandedDeals] = useState<Record<string, boolean>>({})
+    const [productLabels, setProductLabels] = useState<Record<string, string>>({})
 
     const form = useForm<DealsFormValues>({
         resolver: zodResolver(dealsFormSchema),
@@ -54,6 +70,9 @@ export default function DealsForm() {
         control: form.control,
         name: "deals",
     })
+    const watchedDeals = useWatch({control: form.control, name: "deals"}) ?? []
+    const needsAttention = fields.map((_, index) => !dealSchema.safeParse(watchedDeals[index]).success)
+    const attentionCount = needsAttention.filter(Boolean).length
 
     async function onSubmit(values: DealsFormValues) {
         setSubmitError(null)
@@ -68,6 +87,8 @@ export default function DealsForm() {
                 deals: [createInitialDeal()],
             })
             setSourceOffers([null])
+            setExpandedDeals({})
+            setProductLabels({})
             setSubmitSuccess(`Dodano promocje: ${response.inserted}. Pominięto identyczne wpisy: ${response.skipped}.`)
         } catch (error) {
             setSubmitError(error instanceof Error ? error.message : "Nie udało się dodać promocji.")
@@ -95,7 +116,7 @@ export default function DealsForm() {
 
     function importOffers(result: LeafletResult, offers: LeafletOffer[]) {
         const imported = offers.map(offer => ({
-            productId: (offer.matchedProductId || "") as Id<"products">,
+            productId: (!offer.matchUnavailable && offer.matchedProductId || "") as Id<"products">,
             store: result.store,
             promotionDescription: offer.promotionDescription ?? "",
             startsAt: offer.startsAt ? `${offer.startsAt}T00:00` : "",
@@ -119,7 +140,13 @@ export default function DealsForm() {
             </header>
             <LeafletImport onImport={importOffers} />
             <FormProvider {...form}>
-                <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-6">
+                <form onSubmit={form.handleSubmit(onSubmit, () => {
+                    setExpandedDeals(previous => {
+                        const next = {...previous}
+                        fields.forEach((field, index) => { if (!dealSchema.safeParse(form.getValues(`deals.${index}`)).success) next[field.id] = true })
+                        return next
+                    })
+                })} className="space-y-6">
                     <div className="space-y-3 rounded-xl border bg-muted/20 p-4">
                         <div>
                             <label htmlFor="bulk-store" className="text-sm font-medium">Zmień sklep dla wszystkich promocji</label>
@@ -136,16 +163,33 @@ export default function DealsForm() {
                             }}>Zastosuj do wszystkich ({fields.length})</Button>
                         </div>
                     </div>
+                    <p className="text-sm font-medium" role="status">Produkty wymagające uwagi: {attentionCount}</p>
                     <div className="space-y-4">
-                        {fields.map((deal, index) => (
-                            <Card key={deal.id}>
+                        {fields.map((deal, index) => {
+                            const expanded = expandedDeals[deal.id] ?? needsAttention[index]
+                            const detailsId = `deal-details-${deal.id}`
+                            const sourceName = sourceOffers[index]?.originalProductName ?? sourceOffers[index]?.productName
+                            const productName = watchedDeals[index]?.productId ? (productLabels[deal.id] || sourceOffers[index]?.matchedProductName) : undefined
+                            return (
+                            <Card key={deal.id} size={expanded ? "default" : "sm"}>
                                 <CardHeader className="flex flex-row items-start justify-between gap-4">
-                                    <div className="space-y-1">
-                                        <CardTitle className="text-lg">Promocja {index + 1}</CardTitle>
+                                    <div className="min-w-0 flex-1 space-y-1">
+                                        <button type="button" aria-expanded={expanded} aria-controls={detailsId}
+                                                onClick={() => setExpandedDeals(previous => ({...previous, [deal.id]: !expanded}))}
+                                                className="flex w-full items-center gap-2 text-left">
+                                            <ChevronDown className={`size-4 shrink-0 transition-transform ${expanded ? "rotate-180" : ""}`} />
+                                            <span className="min-w-0 flex-1 text-lg font-medium">
+                                                {sourceName ?? productName ?? `Promocja ${index + 1}`}
+                                                {sourceName && productName && sourceName.toLocaleLowerCase("pl-PL") !== productName.toLocaleLowerCase("pl-PL") && <span className="text-sm font-normal text-muted-foreground"> → {productName}</span>}
+                                            </span>
+                                            <span className={needsAttention[index] ? "text-xs font-medium text-orange-500" : "text-xs text-muted-foreground"}>{needsAttention[index] ? "Wymaga uwagi" : "Uzupełniono"}</span>
+                                        </button>
+                                        {expanded && <>
                                         {sourceOffers[index]?.warnings?.map((warning, warningIndex) => <p key={warningIndex} className="text-sm text-orange-400">{warning}</p>)}
                                         <CardDescription>{sourceOffers[index] ? "Oryginalna nazwa z gazetki, str. " + sourceOffers[index]?.page + ": " + (sourceOffers[index]?.originalProductName ?? sourceOffers[index]?.productName) + (sourceOffers[index]?.unit ? " (" + sourceOffers[index]?.unit + ")" : "") : "Wybierz produkt i uzupełnij dane promocji."}</CardDescription>
-                                        {sourceOffers[index] && <p className="text-sm"><span className="font-medium">{sourceOffers[index]?.matchSource === "rememberedVariant" ? "Zapamiętany wariant: " : sourceOffers[index]?.matchSource === "remembered" ? "Zapamiętane dopasowanie: " : "Propozycja AI: "}</span>{sourceOffers[index]?.matchedProductName || "brak pewnego dopasowania"}</p>}
+                                        {sourceOffers[index] && <p className="text-sm"><span className="font-medium">{sourceOffers[index]?.matchSource === "rememberedVariant" ? "Zapamiętany wariant: " : sourceOffers[index]?.matchSource === "remembered" ? "Zapamiętane dopasowanie: " : sourceOffers[index]?.matchSource === "ai" ? "Propozycja AI: " : "Wybrany produkt: "}</span>{sourceOffers[index]?.matchedProductName || "brak pewnego dopasowania"}</p>}
                                         {sourceOffers[index]?.matchUnavailable && <p className="text-sm text-orange-400">Propozycja nie jest dostępna w aktualnej bazie — wybierz produkt ręcznie.</p>}
+                                        </>}
                                     </div>
                                     <Button type="button"
                                             variant="ghost"
@@ -157,13 +201,20 @@ export default function DealsForm() {
                                         <Trash2 className="size-4" />
                                     </Button>
                                 </CardHeader>
-                                <CardContent>
+                                <CardContent id={detailsId} hidden={!expanded}>
                                     <FieldGroup>
                                         <div className="grid gap-4 sm:grid-cols-2">
                                             <ProductInputController name={`deals.${index}.productId`}
                                                                     label="Produkt"
                                                                     initialProductName={sourceOffers[index]?.matchedProductName || sourceOffers[index]?.productName}
-                                                                    onProductNameChange={() => setMatchMessages(previous => ({...previous, [deal.id]: undefined}))}
+                                                                    onProductNameChange={productName => {
+                                                                        setMatchMessages(previous => ({...previous, [deal.id]: undefined}))
+                                                                        const productId = form.getValues(`deals.${index}.productId`)
+                                                                        setProductLabels(previous => ({...previous, [deal.id]: productId ? productName : ""}))
+                                                                        if (productId) setSourceOffers(previous => previous.map((offer, i) => i === index && offer
+                                                                            ? {...offer, matchedProductId: productId, matchedProductName: productName, matchUnavailable: false, matchSource: null}
+                                                                            : offer))
+                                                                    }}
                                             />
                                             <InputController name={`deals.${index}.store` as const}
                                                              label="Sklep"
@@ -184,17 +235,17 @@ export default function DealsForm() {
                                             />
                                         </div>
                                         <div className="grid gap-4 sm:grid-cols-2">
-                                            <DateTimeController name={`deals.${index}.startsAt` as const}
-                                                                label="Rozpoczęcie promocji"
+                                            <DealDateController name={`deals.${index}.startsAt` as const}
+                                                                label="Promocja od"
                                             />
-                                            <DateTimeController name={`deals.${index}.endsAt` as const}
-                                                                label="Zakończenie promocji"
+                                            <DealDateController name={`deals.${index}.endsAt` as const}
+                                                                label="Promocja do (włącznie)"
                                             />
                                         </div>
                                     </FieldGroup>
                                 </CardContent>
                             </Card>
-                        ))}
+                        )})}
                     </div>
                     <Button type="button"
                             variant="outline"

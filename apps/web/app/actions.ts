@@ -6,6 +6,7 @@ import {fetchAction, fetchMutation, fetchQuery} from "convex/nextjs";
 import {fetchAuthMutation} from "@/lib/auth-server";
 import {api} from "@gotujto/convex/_generated/api";
 import {dealsFormSchema, DealsFormValues} from "@/lib/schemas/deals";
+import {dealDateRange} from "@/lib/dealDates";
 import {requireAdminRequest} from "@/lib/auth/requireAdminRequest";
 import {getAdminSecret} from "@/lib/auth/getAdminSecret";
 import type {FunctionArgs} from "convex/server";
@@ -87,8 +88,7 @@ export async function addDealsAction(value: DealsFormValues) {
                 promotionDescription:
                     item.promotionDescription?.trim() ||
                     undefined,
-                startsAt: new Date(item.startsAt).getTime(),
-                endsAt: new Date(item.endsAt).getTime(),
+                ...dealDateRange(item.startsAt, item.endsAt),
             };
         });
         const result = await fetchMutation(api.deals.createDeals, {
@@ -153,7 +153,17 @@ export async function startLeafletAnalysisAction(storageId: Id<"_storage">, file
 
 export async function getLeafletAnalysisAction(id: string) {
     await requireAdminRequest();
-    return fetchQuery((api as any).leafletGemini.get, {adminSecret: getAdminSecret(), id}) as Promise<{status: "queued" | "processing" | "complete" | "failed"; resultJson?: string; error?: string; progressJson?: string} | null>;
+    return fetchQuery((api as any).leafletGemini.get, {adminSecret: getAdminSecret(), id}) as Promise<{status: "queued" | "processing" | "complete" | "failed"; resultJson?: string; error?: string; progressJson?: string; resumeExpiresAt?: number} | null>;
+}
+
+export async function resumeLeafletAnalysisAction(id: string) {
+    await requireAdminRequest();
+    return fetchMutation((api as any).leafletGemini.resume, {adminSecret: getAdminSecret(), id}) as Promise<{ok: true} | {ok: false; reason: "missing" | "expired" | "file_missing"}>;
+}
+
+export async function discardLeafletAnalysisAction(id: string) {
+    await requireAdminRequest();
+    return fetchMutation((api as any).leafletGemini.discard, {adminSecret: getAdminSecret(), id}) as Promise<{ok: boolean}>;
 }
 
 export async function sendTestNewsletterAction() {

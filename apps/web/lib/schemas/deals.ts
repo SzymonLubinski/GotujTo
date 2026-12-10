@@ -1,8 +1,9 @@
 import z from "zod";
 import {Id} from "@gotujto/convex/_generated/dataModel";
 import {stores} from "@gotujto/shared/data/stableData";
+import {dealCalendarDay} from "../dealDates";
 
-export const dateTimeSchema = z.string().min(1, "Wybierz datę").refine(value => !Number.isNaN(new Date(value).getTime()), {
+export const dateTimeSchema = z.string().min(1, "Wybierz datę").refine(value => dealCalendarDay(value) !== null, {
     message: "Nieprawidłowa data",
 });
 
@@ -12,9 +13,13 @@ export const dealSchema = z.object({
     promotionDescription: z.string().trim().max(280, "Opis może mieć maksymalnie 280 znaków").optional(),
     startsAt: dateTimeSchema,
     endsAt: dateTimeSchema,
-}).refine(deal => new Date(deal.endsAt).getTime() > new Date(deal.startsAt).getTime(), {
+}).refine(deal => {
+    const start = dealCalendarDay(deal.startsAt);
+    const end = dealCalendarDay(deal.endsAt);
+    return !start || !end || end >= start;
+}, {
     path: ["endsAt"],
-    message: "Data zakończenia musi być późniejsza niż rozpoczęcia",
+    message: "Data zakończenia nie może być wcześniejsza niż rozpoczęcia",
 });
 
 export const dealsFormSchema = z.object({

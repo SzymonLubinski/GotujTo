@@ -4,6 +4,8 @@ import {v} from "convex/values";
 import {stores} from "../shared/data/stableData";
 import {requireAdmin} from "./lib/requireAdmin";
 
+const FAILED_ANALYSIS_RETENTION_MS = 24 * 60 * 60 * 1000;
+
 export const createUploadUrl = mutation({
   args: {adminSecret: v.string()},
   handler: async (ctx, {adminSecret}) => {
@@ -37,6 +39,64 @@ export const get = query({
 export const update = internalMutation({
   args: {id: v.id("leafletAnalysisJobs"), status: v.union(v.literal("processing"), v.literal("complete"), v.literal("failed")), resultJson: v.optional(v.string()), error: v.optional(v.string()), progressJson: v.optional(v.string()), analysisStateJson: v.optional(v.string())},
   handler: async (ctx, {id, ...patch}) => { if (await ctx.db.get(id)) await ctx.db.patch(id, patch); },
+});
+
+// Store the checkpoint and arrange cleanup in the same transaction that marks the job failed.
+export const markFailed = internalMutation({
+  args: {id: v.id("leafletAnalysisJobs"), error: v.string(), progressJson: v.string(), resumable: v.boolean()},
+  handler: async (ctx, {id, error, progressJson, resumable}) => {
+    const job = await ctx.db.get(id);
+    if (!job || job.status !== "processing") return false;
+    const resumeExpiresAt = resumable ? Date.now() + FAILED_ANALYSIS_RETENTION_MS : undefined;
+    await ctx.db.patch(id, {status: "failed", error, progressJson, resumeExpiresAt,
+      ...(resumable ? {} : {analysisStateJson: undefined})});
+    if (resumeExpiresAt !== undefined) {
+      await ctx.scheduler.runAt(resumeExpiresAt, (internal as any).leafletGemini.expireRetainedAnalysis, {id, resumeExpiresAt});
+    }
+    return resumable;
+  },
+});
+
+export const resume = mutation({
+  args: {adminSecret: v.string(), id: v.id("leafletAnalysisJobs")},
+  handler: async (ctx, {adminSecret, id}) => {
+    requireAdmin(adminSecret);
+    const job = await ctx.db.get(id);
+    if (!job) return {ok: false as const, reason: "missing" as const};
+    // A repeated request after a lost response must not schedule a duplicate job.
+    if (job.status === "processing" || job.status === "queued") return {ok: true as const};
+    if (job.status !== "failed" || !job.resumeExpiresAt || job.resumeExpiresAt <= Date.now()) {
+      return {ok: false as const, reason: "expired" as const};
+    }
+    if (!await ctx.db.system.get("_storage", job.storageId)) return {ok: false as const, reason: "file_missing" as const};
+    await ctx.db.patch(id, {status: "processing", error: undefined, resumeExpiresAt: undefined});
+    await ctx.scheduler.runAfter(0, (internal as any).leafletAnalyze.analyze, {id, modelIndex: 0});
+    return {ok: true as const};
+  },
+});
+
+export const discard = mutation({
+  args: {adminSecret: v.string(), id: v.id("leafletAnalysisJobs")},
+  handler: async (ctx, {adminSecret, id}) => {
+    requireAdmin(adminSecret);
+    const job = await ctx.db.get(id);
+    if (!job) return {ok: true as const};
+    if (job.status !== "failed") return {ok: false as const};
+    if (job.resumeExpiresAt !== undefined && await ctx.db.system.get("_storage", job.storageId)) await ctx.storage.delete(job.storageId);
+    await ctx.db.patch(id, {resumeExpiresAt: undefined, analysisStateJson: undefined});
+    return {ok: true as const};
+  },
+});
+
+export const expireRetainedAnalysis = internalMutation({
+  args: {id: v.id("leafletAnalysisJobs"), resumeExpiresAt: v.number()},
+  handler: async (ctx, {id, resumeExpiresAt}) => {
+    const job = await ctx.db.get(id);
+    // Older cleanup jobs cannot remove a resumed job or its newer checkpoint.
+    if (!job || job.status !== "failed" || job.resumeExpiresAt !== resumeExpiresAt || resumeExpiresAt > Date.now()) return;
+    if (await ctx.db.system.get("_storage", job.storageId)) await ctx.storage.delete(job.storageId);
+    await ctx.db.patch(id, {resumeExpiresAt: undefined, analysisStateJson: undefined});
+  },
 });
 
 export const getCurrentProducts = internalQuery({

@@ -2,14 +2,16 @@
 
 import {useEffect, useRef, useState} from "react"
 import type {Id} from "@gotujto/convex/_generated/dataModel"
-import {createLeafletUploadAction, startLeafletAnalysisAction, getLeafletAnalysisAction, listIgnoredLeafletProductsAction, ignoreLeafletProductAction, restoreLeafletProductAction} from "@/app/actions"
+import {createLeafletUploadAction, startLeafletAnalysisAction, getLeafletAnalysisAction, resumeLeafletAnalysisAction, discardLeafletAnalysisAction, listIgnoredLeafletProductsAction, ignoreLeafletProductAction, restoreLeafletProductAction} from "@/app/actions"
 import {filterIgnoredLeafletOffers, refreshLeafletOfferMatches, remapSelectedLeafletOffers} from "@gotujto/convex/lib/leafletProductMatch"
 import {MAX_LEAFLET_BYTES} from "@gotujto/convex/lib/leafletLimits"
-import {Check, EyeOff, FileText, RotateCcw, Sparkles, Upload} from "lucide-react"
+import {Check, ChevronDown, EyeOff, FileText, RotateCcw, Sparkles, Upload} from "lucide-react"
 import {z} from "zod"
 import {stores} from "@gotujto/shared/data/stableData"
 import {Button} from "@/components/ui/button"
 import LeafletMatchManager, {type LeafletMatch} from "./LeafletMatchManager"
+import {getLeafletOfferAttention, hasAvailableLeafletMatch, reconcileLeafletSelection} from "@/lib/leafletOfferAttention"
+import {fetchLeafletJob} from "@/lib/leafletJobPolling"
 
 const offerSchema = z.object({
     page: z.number().int().positive(),
@@ -61,16 +63,22 @@ export type LeafletResult = z.infer<typeof resultSchema>
 export default function LeafletImport({onImport}: {onImport: (result: LeafletResult, offers: LeafletOffer[]) => void}) {
     const [result, setResult] = useState<LeafletResult | null>(null)
     const [selected, setSelected] = useState<Set<number>>(new Set())
+    const manuallyChangedSelection = useRef<Set<number>>(new Set())
+    const [expanded, setExpanded] = useState<Record<number, boolean>>({})
     const [error, setError] = useState<string | null>(null)
     const [pdf, setPdf] = useState<File | null>(null)
     const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null)
     const [previewPage, setPreviewPage] = useState<number | null>(null)
     const [matchSyncError, setMatchSyncError] = useState(false)
     const [matchBusy, setMatchBusy] = useState(false)
+    const [pendingMatches, setPendingMatches] = useState<LeafletMatch[] | null>(null)
     const previewRef = useRef<HTMLElement | null>(null)
     const [store, setStore] = useState<string>(stores[0])
     const [jobId, setJobId] = useState<string | null>(null)
     const [jobStatus, setJobStatus] = useState<string | null>(null)
+    const [resumeExpiresAt, setResumeExpiresAt] = useState<number | null>(null)
+    const [resumeBusy, setResumeBusy] = useState(false)
+    const [pollVersion, setPollVersion] = useState(0)
     const [progress, setProgress] = useState<LeafletProgress | null>(null)
     const [logsOpen, setLogsOpen] = useState(true)
     const [now, setNow] = useState(() => Date.now())
@@ -109,45 +117,104 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
         let active = true
         let timer: ReturnType<typeof setTimeout>
         async function poll() {
-            try {
-                const job = await getLeafletAnalysisAction(jobId!)
-                if (!active) return
-                if (!job) throw new Error("Nie znaleziono zadania analizy.")
-                setJobStatus(job.status)
-                if (job.progressJson) {
-                    try {
-                        const parsedProgress = progressSchema.safeParse(JSON.parse(job.progressJson))
-                        if (parsedProgress.success) setProgress(parsedProgress.data)
-                    } catch { /* Older jobs can have no compatible progress data. */ }
-                }
-                if (job.status === "complete") {
-                    const parsed = resultSchema.safeParse(JSON.parse(job.resultJson || ""))
-                    if (!parsed.success) throw new Error("AI zwróciło dane w nieprawidłowym formacie. Nie zapisano promocji.")
-                    setResult(parsed.data)
-                    setMatchSyncError(false)
-                    setPreviewPage(parsed.data.offers[0]?.page ?? 1)
-                    setSelected(new Set())
-                    localStorage.removeItem("gotujto-leaflet-job")
-                    setJobId(null)
-                    return
-                }
-                if (job.status === "failed") throw new Error(job.error || "Analiza nie powiodła się.")
-                timer = setTimeout(poll, 2000)
-            } catch (err) {
-                if (!active) return
-                setError(err instanceof Error ? err.message : "Nie udało się sprawdzić analizy.")
+            const response = await fetchLeafletJob(() => getLeafletAnalysisAction(jobId!))
+            if (!active) return
+            if (response.kind === "retry") {
+                setError("Nie udało się sprawdzić postępu. Analiza może nadal trwać; ponawiam połączenie.")
+                timer = setTimeout(poll, 5000)
+                return
+            }
+            function finishWithError(message: string) {
+                setError(message)
                 localStorage.removeItem("gotujto-leaflet-job")
                 setJobId(null)
             }
+            if (response.kind === "missing") { finishWithError("Nie znaleziono zadania analizy."); return }
+            const job = response.job
+            setError(null)
+            setJobStatus(job.status)
+            setResumeExpiresAt(job.resumeExpiresAt ?? null)
+            if (job.progressJson) {
+                try {
+                    const parsedProgress = progressSchema.safeParse(JSON.parse(job.progressJson))
+                    if (parsedProgress.success) setProgress(parsedProgress.data)
+                } catch { /* Older jobs can have no compatible progress data. */ }
+            }
+            if (job.status === "complete") {
+                try {
+                    const parsed = resultSchema.safeParse(JSON.parse(job.resultJson || ""))
+                    if (!parsed.success) throw new Error("invalid result")
+                    setResult(parsed.data)
+                    setMatchSyncError(false)
+                    setPreviewPage(parsed.data.offers[0]?.page ?? 1)
+                    setExpanded({})
+                    manuallyChangedSelection.current.clear()
+                    setSelected(new Set(parsed.data.offers.flatMap((offer, index) =>
+                        hasAvailableLeafletMatch(offer) ? [index] : [],
+                    )))
+                    localStorage.removeItem("gotujto-leaflet-job")
+                    setJobId(null)
+                } catch {
+                    finishWithError("AI zwróciło dane w nieprawidłowym formacie. Nie zapisano promocji.")
+                }
+                return
+            }
+            if (job.status === "failed") {
+                if (job.resumeExpiresAt !== undefined) setError(job.error || "Analiza nie powiodła się.")
+                else finishWithError(job.error || "Analiza nie powiodła się.")
+                return
+            }
+            timer = setTimeout(poll, 2000)
         }
         void poll()
         return () => { active = false; clearTimeout(timer) }
-    }, [jobId])
+    }, [jobId, pollVersion])
+
+    async function resumeAnalysis() {
+        if (!jobId || resumeBusy) return
+        setResumeBusy(true)
+        try {
+            const response = await resumeLeafletAnalysisAction(jobId)
+            if (response.ok === false) {
+                setError(response.reason === "expired" ? "Czas na wznowienie minął. Odrzuć postęp i rozpocznij nową analizę." : response.reason === "file_missing" ? "Zapisany PDF nie jest już dostępny. Odrzuć postęp i wybierz gazetkę ponownie." : "Nie znaleziono zapisanej analizy.")
+                return
+            }
+            setError(null)
+            setResumeExpiresAt(null)
+            setJobStatus("processing")
+            setPollVersion(previous => previous + 1)
+        } catch {
+            // The request may have succeeded even if its response was lost.
+            setError("Nie udało się potwierdzić wznowienia. Sprawdzam stan analizy.")
+            setPollVersion(previous => previous + 1)
+        } finally { setResumeBusy(false) }
+    }
+
+    async function discardAnalysis() {
+        if (!jobId || resumeBusy) return
+        setResumeBusy(true)
+        try {
+            const response = await discardLeafletAnalysisAction(jobId)
+            if (!response.ok) {
+                setError("Analiza jest już uruchomiona. Sprawdzam jej stan.")
+                setPollVersion(previous => previous + 1)
+                return
+            }
+            localStorage.removeItem("gotujto-leaflet-job")
+            setJobId(null); setJobStatus(null); setResumeExpiresAt(null); setError(null); setProgress(null)
+        } catch {
+            setError("Nie udało się odrzucić zapisanego postępu. Spróbuj ponownie.")
+        } finally { setResumeBusy(false) }
+    }
 
     async function startAnalysis() {
         if (!pdf || busy || jobId) return
         if (!pdf.name.toLowerCase().endsWith(".pdf") || pdf.size <= 0 || pdf.size > MAX_LEAFLET_BYTES) {
             setError("Wybierz plik PDF o rozmiarze maksymalnie 45 MiB.")
+            return
+        }
+        if (pdf.name.length > 200) {
+            setError("Nazwa pliku PDF może mieć maksymalnie 200 znaków.")
             return
         }
         setBusy(true); setError(null); setResult(null); setProgress(null)
@@ -175,6 +242,14 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
             setIgnored(previous => [...previous.filter(existing => existing.normalizedName !== item.normalizedName), item])
             setResult(previous => previous ? {...previous, offers: filtered.keptIndices.map(i => previous.offers[i]), ignoredCount: (previous.ignoredCount ?? 0) + count} : previous)
             setSelected(previous => remapSelectedLeafletOffers(previous, filtered.keptIndices))
+            manuallyChangedSelection.current = remapSelectedLeafletOffers(manuallyChangedSelection.current, filtered.keptIndices)
+            setExpanded(previous => {
+                const next: Record<number, boolean> = {}
+                filtered.keptIndices.forEach((oldIndex, newIndex) => {
+                    if (oldIndex in previous) next[newIndex] = previous[oldIndex]
+                })
+                return next
+            })
             setIgnoreMessage("Zapamiętano: „" + item.sourceName + "” będzie pomijany w kolejnych analizach.")
         } catch {
             setIgnoreError("Nie udało się zapamiętać ignorowanego produktu.")
@@ -196,8 +271,17 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
     function refreshMatches(matches: LeafletMatch[] | null) {
         if (!matches) { setMatchSyncError(true); return }
         setMatchSyncError(false)
-        setResult(previous => previous ? {...previous, offers: refreshLeafletOfferMatches(previous.offers, matches)} : previous)
+        setPendingMatches(matches)
     }
+
+    useEffect(() => {
+        if (!pendingMatches) return
+        if (!result) { setPendingMatches(null); return }
+        const updated = refreshLeafletOfferMatches(result.offers, pendingMatches)
+        setSelected(previous => reconcileLeafletSelection(result.offers, updated, previous, manuallyChangedSelection.current))
+        setResult(previous => previous ? {...previous, offers: refreshLeafletOfferMatches(previous.offers, pendingMatches)} : previous)
+        setPendingMatches(null)
+    }, [pendingMatches, result])
 
     function showPreviewPage(page: number) {
         setPreviewPage(page)
@@ -207,6 +291,7 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
     }
 
     function toggle(index: number) {
+        manuallyChangedSelection.current.add(index)
         setSelected(previous => {
             const next = new Set(previous)
             if (next.has(index)) next.delete(index)
@@ -216,11 +301,21 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
     }
 
     function editOffer(index: number, update: Partial<LeafletOffer>) {
+        setExpanded(previous => ({...previous, [index]: true}))
+        if (update.matchedProductId === null && !manuallyChangedSelection.current.has(index)) {
+            setSelected(previous => {
+                const next = new Set(previous)
+                next.delete(index)
+                return next
+            })
+        }
         setResult(previous => previous && ({
             ...previous,
             offers: previous.offers.map((offer, i) => i === index ? {...offer, ...update} : offer),
         }))
     }
+
+    const attentionCount = result?.offers.reduce((count, offer) => count + (getLeafletOfferAttention(offer).length ? 1 : 0), 0) ?? 0
 
     return (
         <section className="mb-6 space-y-4 rounded-2xl border bg-card p-4 sm:p-6" aria-labelledby="leaflet-import-title">
@@ -242,8 +337,15 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
                 </label>
                 <div className="flex flex-wrap items-center gap-3">
                     <Button type="button" disabled={!pdf || busy || !!jobId || !!ignoreBusy || matchBusy} onClick={startAnalysis}>{busy ? "Przesyłanie..." : "Analizuj gazetkę"}</Button>
-                    {jobId && <p className="text-sm text-muted-foreground">{jobStatus === "processing" ? "Analiza w toku..." : "Zadanie oczekuje..."} Możesz wrócić na tym urządzeniu.</p>}
+                    {jobId && jobStatus !== "failed" && <p className="text-sm text-muted-foreground">{jobStatus === "processing" ? "Analiza w toku..." : "Zadanie oczekuje..."} Możesz wrócić na tym urządzeniu.</p>}
                 </div>
+                {jobId && jobStatus === "failed" && resumeExpiresAt !== null && <div className="space-y-2 rounded-lg border p-3">
+                    <p className="text-sm text-muted-foreground">{now < resumeExpiresAt ? "Ukończone części i PDF zostaną zachowane przez 24 godziny od błędu." : "Czas na wznowienie minął."}</p>
+                    <div className="flex flex-wrap gap-2">
+                        {now < resumeExpiresAt && <Button type="button" disabled={resumeBusy} onClick={resumeAnalysis}>{resumeBusy ? "Przetwarzanie..." : "Wznów analizę"}</Button>}
+                        <Button type="button" variant="outline" disabled={resumeBusy} onClick={discardAnalysis}>Odrzuć zapisany postęp</Button>
+                    </div>
+                </div>}
             </div>
 
             <LeafletMatchManager onChanged={refreshMatches} onBusyChange={setMatchBusy} />
@@ -293,12 +395,25 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
                     <div>
                         <h3 className="text-lg font-semibold">Propozycje z gazetki</h3>
                         <p className="break-words text-sm text-muted-foreground">{result.store} · {result.source.name} · {result.offers.length} propozycji · zaznaczono {selected.size}</p>
+                        <p className={attentionCount ? "text-sm font-medium text-orange-500" : "text-sm font-medium text-lime-500"} role="status">Wymaga uwagi: {attentionCount}</p>
                         {!!result.ignoredCount && <p className="text-xs text-muted-foreground">Pominięto ignorowane pozycje: {result.ignoredCount}.</p>}
                         {result.filterStats && <p className="text-xs text-muted-foreground">Filtr po analizie: wykluczone produkty: {result.filterStats.excluded}, duplikaty: {result.filterStats.duplicates}. Gemini mogło pominąć dodatkowe pozycje.</p>}
                     </div>
                     {result.offers.length > 0 && <div className="flex flex-wrap gap-2">
-                        <Button type="button" variant="outline" size="sm" disabled={!!ignoreBusy} onClick={() => setSelected(new Set(result.offers.map((_, i) => i)))}>Zaznacz wszystkie</Button>
-                        <Button type="button" variant="outline" size="sm" disabled={!!ignoreBusy} onClick={() => setSelected(new Set())}>Odznacz wszystkie</Button>
+                        <Button type="button" variant="outline" size="sm" disabled={!!ignoreBusy || matchBusy} onClick={() => {
+                            const indices = result.offers.map((_, i) => i)
+                            manuallyChangedSelection.current = new Set(indices)
+                            setSelected(new Set(indices))
+                        }}>Zaznacz wszystkie</Button>
+                        <Button type="button" variant="outline" size="sm" disabled={!!ignoreBusy || matchBusy || attentionCount === 0} onClick={() => {
+                            const indices = result.offers.flatMap((offer, i) => getLeafletOfferAttention(offer).length ? [i] : [])
+                            indices.forEach(index => manuallyChangedSelection.current.add(index))
+                            setSelected(previous => new Set([...previous, ...indices]))
+                        }}>Zaznacz wymagające uwagi ({attentionCount})</Button>
+                        <Button type="button" variant="outline" size="sm" disabled={!!ignoreBusy || matchBusy} onClick={() => {
+                            manuallyChangedSelection.current = new Set(result.offers.map((_, i) => i))
+                            setSelected(new Set())
+                        }}>Odznacz wszystkie</Button>
                     </div>}
                 </div>
                 {!!result.errors?.length && <div role="alert" className="rounded-xl border border-orange-500 p-3 text-sm">
@@ -313,19 +428,29 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
 
                 <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,0.85fr)]">
                 <fieldset disabled={!!ignoreBusy || matchBusy} className="max-h-[70vh] space-y-3 overflow-y-auto pr-1">
-                    {result.offers.map((offer, index) => <article key={index} className={"space-y-4 rounded-2xl border p-4 text-sm transition-colors " + (selected.has(index) ? "border-lime-500/60 bg-lime-500/5" : "bg-muted/20")}>
-                        <div className="flex flex-wrap items-center justify-between gap-2">
+                    {result.offers.map((offer, index) => {
+                        const issues = getLeafletOfferAttention(offer)
+                        const isExpanded = expanded[index] ?? issues.length > 0
+                        const panelId = `leaflet-offer-${index}`
+                        return <article key={index} className={"space-y-3 rounded-2xl border p-4 text-sm transition-colors " + (selected.has(index) ? "border-lime-500/60 bg-lime-500/5" : "bg-muted/20")}>
+                        <div className="flex flex-wrap items-center gap-3">
                             <label className="flex cursor-pointer items-center gap-2 font-medium">
                                 <input type="checkbox" className="size-4 accent-lime-500" checked={selected.has(index)} onChange={() => toggle(index)} />
-                                Uwzględnij ofertę <span className="text-muted-foreground">· str. {offer.page}</span>
+                                Uwzględnij ofertę
                             </label>
+                            <button type="button" aria-expanded={isExpanded} aria-controls={panelId} onClick={() => setExpanded(previous => ({...previous, [index]: !isExpanded}))} className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md p-1 text-left hover:bg-muted/40 focus-visible:outline-2 focus-visible:outline-lime-500">
+                                <span className="min-w-0 break-words font-semibold">{offer.originalProductName ?? offer.productName} <span className="font-normal text-muted-foreground">· str. {offer.page}</span>{issues.length > 0 && <span className="ml-2 text-orange-500">Wymaga uwagi</span>}</span>
+                                <ChevronDown aria-hidden="true" className={"size-4 shrink-0 transition-transform " + (isExpanded ? "rotate-180" : "")} />
+                            </button>
+                        </div>
+                        <div id={panelId} hidden={!isExpanded} className="space-y-4">
+                            {issues.length > 0 && <p className="text-orange-500">{issues.join(" · ")}</p>}
                             <div className="flex flex-wrap gap-2">
                                 <Button type="button" size="sm" variant="outline" onClick={() => showPreviewPage(offer.page)}>Pokaż stronę {offer.page}</Button>
                                 <Button type="button" size="sm" variant="outline" disabled={!offer.productName.trim()} onClick={() => ignoreOffer(index)}>
                                     <EyeOff className="mr-1 size-4" />{ignoreBusy === "offer:" + index ? "Zapisywanie..." : "Ignoruj produkt"}
                                 </Button>
                             </div>
-                        </div>
                         <div className="grid gap-3 sm:grid-cols-2">
                             <div className="min-w-0 rounded-xl border bg-background p-3">
                                 <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Nazwa z gazetki</p>
@@ -340,6 +465,7 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
                             </div>
                         </div>
                         {offer.matchUnavailable && <p className="text-sm text-orange-500">Propozycji nie ma w aktualnej bazie. Wybierz produkt ręcznie w następnym formularzu.</p>}
+                        {!offer.matchedProductId && !offer.matchUnavailable && <p className="text-sm text-orange-500">Zaznacz ofertę i wybierz produkt w następnym formularzu.</p>}
                         <label className="block text-xs font-medium text-muted-foreground">Popraw nazwę produktu z gazetki
                             <input className="mt-1 w-full rounded-lg border bg-background p-2.5 text-sm text-foreground" value={offer.productName} onChange={e => editOffer(index, {productName: e.target.value, matchedProductId: null, matchedProductName: null, matchUnavailable: false, matchSource: null, aiMatchedProductId: null, aiMatchedProductName: null, aiMatchUnavailable: false})} />
                         </label>
@@ -356,7 +482,8 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
                             {offer.promotionDescription && <p>Opis źródłowy: {offer.promotionDescription}</p>}
                         </div>}
                         {offer.warnings?.filter(warning => warning !== "Sprawdź ceny i daty względem gazetki. Daty mogą być wywnioskowane przez AI.").map((warning, i) => <p key={i} className="text-orange-500">{warning}</p>)}
-                    </article>)}
+                        </div>
+                    </article>})}
                 </fieldset>
                 <aside ref={previewRef} className="space-y-2 rounded-2xl border bg-muted/20 p-4 xl:sticky xl:top-4 xl:self-start">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -374,6 +501,8 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
                     onImport(result, result.offers.filter((_, i) => selected.has(i)))
                     setResult(null)
                     setSelected(new Set())
+                    manuallyChangedSelection.current.clear()
+                    setExpanded({})
                 }}>Dodaj do formularza ({selected.size})</Button>
             </div>}
         </section>

@@ -30,7 +30,7 @@ export default function ProductInputController<
 
     const products = useQuery(
         api.products.searchProducts,
-        phrase.trim().length >= 2 ? {phrase} : 'skip'
+        openSuggestionList && phrase.trim().length >= 2 ? {phrase} : 'skip'
     )
 
     function handleSelectProduct(product: Doc<"products">) {
@@ -43,7 +43,9 @@ export default function ProductInputController<
     }
 
     return (
-        <Field className="relative">
+        <Field className="relative" onBlur={event => {
+            if (!event.currentTarget.contains(event.relatedTarget)) setOpenSuggestionList(false)
+        }}>
             <Input
                 ref={field.ref}
                 name={field.name}
