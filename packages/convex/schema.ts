@@ -91,7 +91,7 @@ export default defineSchema({
         fileName: v.string(),
         store: v.union(...stores.map((store) => v.literal(store))),
         compareCatalog: v.optional(v.boolean()),
-        status: v.union(v.literal("queued"), v.literal("processing"), v.literal("complete"), v.literal("failed")),
+        status: v.union(v.literal("queued"), v.literal("processing"), v.literal("complete"), v.literal("failed"), v.literal("cancelled")),
         resultJson: v.optional(v.string()),
         analysisStateJson: v.optional(v.string()),
         resumeExpiresAt: v.optional(v.number()),
@@ -99,6 +99,10 @@ export default defineSchema({
         progressJson: v.optional(v.string()),
         createdAt: v.number(),
     }).index("by_createdAt", ["createdAt"]),
+
+    leafletAnalysisCancellations: defineTable({
+        jobId: v.id("leafletAnalysisJobs"),
+    }).index("by_job", ["jobId"]),
 
     contactRateLimits: defineTable({
         // HMAC adresu IP. Nie zapisujemy surowego adresu IP ani e-maila.

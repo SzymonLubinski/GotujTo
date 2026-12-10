@@ -41,7 +41,7 @@ function imageStreams(document) {
       ? [Buffer.from(object.getContents()).toString("base64")] : []);
 }
 
-test("kopiuje kolejne strony PDF bez ponownego kodowania obrazów", async () => {
+test("liczy strony całego PDF bez zmiany zawartości ani obrazów", async () => {
   const original = await PDFDocument.create();
   const picture = await original.embedPng(png());
   for (let index = 0; index < 23; index++) {
@@ -49,16 +49,11 @@ test("kopiuje kolejne strony PDF bez ponownego kodowania obrazów", async () => 
     page.drawImage(picture, {x: 0, y: 0, width: 20, height: 20});
   }
   const bytes = await original.save();
+  const before = Buffer.from(bytes);
   const originalImages = imageStreams(await PDFDocument.load(bytes));
   assert.ok(originalImages.length > 0);
-  for (const [start, count] of [[0, 10], [10, 10], [20, 3]]) {
-    const batch = await exported.makeLeafletPdfBatch(bytes, start);
-    const document = await PDFDocument.load(batch.data);
-    assert.equal(batch.pageCount, 23);
-    assert.equal(batch.endPage, start + count);
-    assert.equal(document.getPageCount(), count);
-    assert.deepEqual(document.getPages().map(page => page.getWidth()), Array.from({length: count}, (_, i) => 100 + start + i));
-    assert.deepEqual(imageStreams(document), originalImages);
-  }
-  await assert.rejects(() => exported.makeLeafletPdfBatch(bytes, 23));
+  assert.equal(await exported.getLeafletPdfPageCount(bytes), 23);
+  assert.deepEqual(Buffer.from(bytes), before);
+  assert.deepEqual(imageStreams(await PDFDocument.load(bytes)), originalImages);
+  await assert.rejects(() => exported.getLeafletPdfPageCount(new Uint8Array([0, 1, 2])));
 });

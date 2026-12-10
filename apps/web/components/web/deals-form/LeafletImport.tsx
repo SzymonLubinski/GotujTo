@@ -2,7 +2,7 @@
 
 import {useEffect, useRef, useState} from "react"
 import type {Id} from "@gotujto/convex/_generated/dataModel"
-import {createLeafletUploadAction, startLeafletAnalysisAction, getLeafletAnalysisAction, resumeLeafletAnalysisAction, discardLeafletAnalysisAction, listIgnoredLeafletProductsAction, ignoreLeafletProductAction, restoreLeafletProductAction} from "@/app/actions"
+import {createLeafletUploadAction, startLeafletAnalysisAction, getLeafletAnalysisAction, cancelLeafletAnalysisAction, resumeLeafletAnalysisAction, discardLeafletAnalysisAction, listIgnoredLeafletProductsAction, ignoreLeafletProductAction, restoreLeafletProductAction} from "@/app/actions"
 import {filterIgnoredLeafletOffers, refreshLeafletOfferMatches, remapSelectedLeafletOffers} from "@gotujto/convex/lib/leafletProductMatch"
 import {MAX_LEAFLET_BYTES} from "@gotujto/convex/lib/leafletLimits"
 import {Check, ChevronDown, EyeOff, FileText, RotateCcw, Sparkles, Upload} from "lucide-react"
@@ -50,11 +50,11 @@ const progressSchema = z.object({
         startedAt: z.number().nullable(),
         finishedAt: z.number().nullable(),
         detail: z.string(),
-    })).length(4),
+    })).min(3).max(4),
     events: z.array(z.string()).max(30),
 })
 type LeafletProgress = z.infer<typeof progressSchema>
-const modelNames = ["gemini-flash-lite-latest", "gemini-3.1-flash-lite", "gemini-3.6-flash", "gemini-3.1-flash-lite"]
+const modelNames = ["gemini-flash-lite-latest", "gemini-3.1-flash-lite", "gemini-3.6-flash"]
 const modelStatus = {waiting: "Oczekuje", running: "W trakcie", success: "Zakończono", failed: "Błąd", skipped: "Nie uruchomiono"} as const
 
 export type LeafletOffer = z.infer<typeof offerSchema>
@@ -78,6 +78,7 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
     const [jobStatus, setJobStatus] = useState<string | null>(null)
     const [resumeExpiresAt, setResumeExpiresAt] = useState<number | null>(null)
     const [resumeBusy, setResumeBusy] = useState(false)
+    const [cancelBusy, setCancelBusy] = useState(false)
     const [pollVersion, setPollVersion] = useState(0)
     const [progress, setProgress] = useState<LeafletProgress | null>(null)
     const [logsOpen, setLogsOpen] = useState(true)
@@ -164,11 +165,35 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
                 else finishWithError(job.error || "Analiza nie powiodła się.")
                 return
             }
+            if (job.status === "cancelled") {
+                localStorage.removeItem("gotujto-leaflet-job")
+                setJobId(null)
+                return
+            }
             timer = setTimeout(poll, 2000)
         }
         void poll()
         return () => { active = false; clearTimeout(timer) }
     }, [jobId, pollVersion])
+
+    async function cancelAnalysis() {
+        if (!jobId || cancelBusy) return
+        setCancelBusy(true)
+        try {
+            const response = await cancelLeafletAnalysisAction(jobId)
+            if (response.status === "cancelled") {
+                setError(null)
+                setJobStatus("cancelled")
+                localStorage.removeItem("gotujto-leaflet-job")
+                setJobId(null)
+            } else {
+                setPollVersion(previous => previous + 1)
+            }
+        } catch {
+            setError("Nie udało się potwierdzić zatrzymania. Sprawdzam stan analizy; jeśli nadal trwa, spróbuj ponownie.")
+            setPollVersion(previous => previous + 1)
+        } finally { setCancelBusy(false) }
+    }
 
     async function resumeAnalysis() {
         if (!jobId || resumeBusy) return
@@ -338,11 +363,14 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
                 <div className="flex flex-wrap items-center gap-3">
                     <Button type="button" disabled={!pdf || busy || !!jobId || !!ignoreBusy || matchBusy} onClick={startAnalysis}>{busy ? "Przesyłanie..." : "Analizuj gazetkę"}</Button>
                     {jobId && jobStatus !== "failed" && <p className="text-sm text-muted-foreground">{jobStatus === "processing" ? "Analiza w toku..." : "Zadanie oczekuje..."} Możesz wrócić na tym urządzeniu.</p>}
+                    {jobId && jobStatus !== "failed" && <Button type="button" variant="outline" disabled={cancelBusy} onClick={cancelAnalysis}>{cancelBusy ? "Zatrzymywanie..." : "Zatrzymaj analizę"}</Button>}
                 </div>
+                {jobId && jobStatus !== "failed" && <p className="text-xs text-muted-foreground">Zatrzymanie usuwa nieukończoną analizę i zapisany postęp. Zapytanie już wysłane do Gemini może zostać rozliczone.</p>}
+                {jobStatus === "cancelled" && <p role="status" className="text-sm text-muted-foreground">Analiza zatrzymana. Wysłane wcześniej zapytanie do Gemini może zostać rozliczone.</p>}
                 {jobId && jobStatus === "failed" && resumeExpiresAt !== null && <div className="space-y-2 rounded-lg border p-3">
-                    <p className="text-sm text-muted-foreground">{now < resumeExpiresAt ? "Ukończone części i PDF zostaną zachowane przez 24 godziny od błędu." : "Czas na wznowienie minął."}</p>
+                    <p className="text-sm text-muted-foreground">{now < resumeExpiresAt ? "PDF i ewentualny wynik zostaną zachowane przez 24 godziny od błędu." : "Czas na ponowienie analizy minął."}</p>
                     <div className="flex flex-wrap gap-2">
-                        {now < resumeExpiresAt && <Button type="button" disabled={resumeBusy} onClick={resumeAnalysis}>{resumeBusy ? "Przetwarzanie..." : "Wznów analizę"}</Button>}
+                        {now < resumeExpiresAt && <Button type="button" disabled={resumeBusy} onClick={resumeAnalysis}>{resumeBusy ? "Przetwarzanie..." : "Ponów analizę"}</Button>}
                         <Button type="button" variant="outline" disabled={resumeBusy} onClick={discardAnalysis}>Odrzuć zapisany postęp</Button>
                     </div>
                 </div>}
@@ -370,14 +398,14 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
 
             {(busy || jobId || progress || error || result) && <details open={logsOpen} onToggle={e => setLogsOpen(e.currentTarget.open)} className="rounded-xl border p-4 text-sm">
                 <summary className="cursor-pointer font-medium">Logi</summary>
-                <p className="mt-2 text-muted-foreground">Etap: {progress?.stage ?? (busy ? "przesyłanie pliku" : jobId ? "oczekiwanie na uruchomienie" : "brak danych o przebiegu")}</p>
+                <p className="mt-2 text-muted-foreground">Etap: {jobStatus === "cancelled" ? "analiza zatrzymana" : progress?.stage ?? (busy ? "przesyłanie pliku" : jobId ? "oczekiwanie na uruchomienie" : "brak danych o przebiegu")}</p>
                 <ol className="mt-3 space-y-2">
                     {modelNames.map((name, index) => {
                         const entry = progress?.models[index]
                         const elapsed = entry?.startedAt != null ? Math.max(0, Math.floor(((entry.finishedAt ?? now) - entry.startedAt) / 1000)) : null
                         return <li key={index} className="rounded-lg border px-3 py-2">
                             <div className="flex flex-wrap items-center justify-between gap-2">
-                                <span className="font-medium">{index + 1}. {name}{index === 3 ? " (płatny)" : " (darmowy)"}</span>
+                                <span className="font-medium">{index + 1}. {name} (darmowy)</span>
                                 <span>{entry ? modelStatus[entry.status] : jobId || busy ? "Oczekuje" : "Brak danych"}{elapsed !== null ? ` · ${elapsed} s` : ""}</span>
                             </div>
                             {entry?.detail && <p className="mt-1 break-words text-xs text-muted-foreground">{entry.detail}</p>}

@@ -9,7 +9,7 @@ const matchCode = ts.transpileModule(matchSource, {compilerOptions: {module: ts.
 const productMatch = {};
 new Function("exports", matchCode)(productMatch);
 
-function loadAction(fetchMock, usePaidKey = false, filterOffers = offers => ({offers, counts: {excluded: 0, duplicates: 0}}), normalizeOffers = offers => offers, batchPageCount = 1, batchFactory) {
+function loadAction(fetchMock, usePaidKey = false, filterOffers = offers => ({offers, counts: {excluded: 0, duplicates: 0}}), normalizeOffers = offers => offers, pageCount = 1, pageCounter) {
   const source = fs.readFileSync(path.join(__dirname, "../../../packages/convex/leafletAnalyze.ts"), "utf8");
   const code = ts.transpileModule(source, {compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true}}).outputText;
   const identity = value => value;
@@ -17,7 +17,7 @@ function loadAction(fetchMock, usePaidKey = false, filterOffers = offers => ({of
   const functions = {internalAction: identity, internalMutation: identity, internalQuery: identity, mutation: identity, query: identity};
   const modules = {
     "./_generated/server": functions,
-    "./_generated/api": {internal: {leafletAnalyze: {analyze: "next"}, leafletGemini: {getInternal: "job", update: "update", markFailed: "failed", getCurrentProducts: "products"}, leafletIgnored: {getForNames: "ignored"}, leafletAliases: {getForNames: "aliases"}}},
+    "./_generated/api": {internal: {leafletAnalyze: {analyze: "next"}, leafletGemini: {getInternal: "job", getStatus: "status", scheduleNext: "schedule", update: "update", markFailed: "failed", getCurrentProducts: "products"}, leafletIgnored: {getForNames: "ignored"}, leafletAliases: {getForNames: "aliases"}}},
     "convex/values": {v},
     "../shared/data/stableData": {stores: ["sklep"]},
     "./lib/requireAdmin": {requireAdmin() {}},
@@ -26,7 +26,7 @@ function loadAction(fetchMock, usePaidKey = false, filterOffers = offers => ({of
     "./lib/leafletProductMatch": productMatch,
     "./lib/leafletOfferFilter": {filterLeafletOffers: filterOffers},
     "./lib/leafletNormalization": {normalizeLeafletOffers: normalizeOffers},
-    "./lib/leafletPdf": {makeLeafletPdfBatch: batchFactory ?? (async (bytes, startPage) => ({data: bytes, pageCount: batchPageCount, startPage, endPage: Math.min(startPage + 10, batchPageCount)}))},
+    "./lib/leafletPdf": {getLeafletPdfPageCount: pageCounter ?? (async () => pageCount)},
     "./lib/leafletLimits": {MAX_LEAFLET_BYTES: 45 * 1024 * 1024},
     "./products-catalog.json": [{_id: "product", name: "produkt"}],
   };
@@ -46,16 +46,25 @@ function makeContext() {
     updates,
     queue,
     scheduler: {runAfter: async (_, name, args) => { assert.equal(name, "next"); queue.push(args); }},
-    runQuery: async name => name === "job" ? {...job} : [],
+    runQuery: async name => name === "job" ? {...job} : name === "status" ? job.status : [],
     runMutation: async (name, update) => {
+      if (name === "schedule") {
+        if (job.status !== "processing") return false;
+        queue.push(update);
+        return true;
+      }
       if (name === "failed") {
         const patch = {...update, status: "failed", ...(update.resumable ? {resumeExpiresAt: Date.now() + 86400000} : {analysisStateJson: undefined})};
         updates.push(patch); Object.assign(job, patch);
         return update.resumable;
       }
+      if (job.status !== "processing" && job.status !== "queued") return false;
       updates.push(update); Object.assign(job, update);
+      return true;
     },
     getJob: () => ({...job}),
+    setJob: patch => Object.assign(job, patch),
+    cancel: () => { job.status = "cancelled"; },
     resume: () => { job.status = "processing"; job.resumeExpiresAt = undefined; queue.push({id: "job", modelIndex: 0}); },
     storage: {
       get: async () => new Blob(["%PDF-test"], {type: "application/pdf"}),
@@ -89,51 +98,89 @@ function compactResult(pageCount, offers = []) {
   }))};
 }
 
-test("po trzech nieudanych próbach korzysta z osobnego płatnego projektu Gemini", async () => {
-  const calls = [];
-  let uploads = 0;
+test("cały PDF jest wysyłany bez zmian raz, a sukces nie uruchamia kolejnego modelu", async () => {
+  let uploaded;
+  let generations = 0;
+  const fallback = mockFetch({}, []);
   const handler = loadAction(async (url, options = {}) => {
-    if (options.method === "DELETE") { calls.push(["delete", options.headers["x-goog-api-key"]]); return new Response(null, {status: 204}); }
-    if (url.includes("/upload/v1beta/files")) { calls.push(["init", options.headers["x-goog-api-key"]]); return new Response("{}", {status: 200, headers: {"x-goog-upload-url": "https://upload.googleapis.com/file"}}); }
-    if (url === "https://upload.googleapis.com/file") { uploads++; return Response.json({file: {name: "files/test" + uploads, uri: "https://example.test/" + uploads, state: "ACTIVE"}}); }
+    if (url === "https://upload.googleapis.com/file") uploaded = Buffer.from(await options.body.arrayBuffer());
     if (url.includes(":generateContent")) {
-      const body = JSON.parse(options.body);
-      assert.equal(body.generationConfig.thinkingConfig?.thinkingLevel, url.includes("gemini-3.6-flash") ? "LOW" : undefined);
-      assert.equal(body.generationConfig.mediaResolution, undefined);
-      assert.equal(body.contents[0].parts[1].file_data.mime_type, "application/pdf");
-      assert.doesNotMatch(body.contents[0].parts[0].text, /\[\"product\",\"produkt\"\]/);
-      assert.match(body.contents[0].parts[0].text, /Katalog nazw:/);
-      calls.push(["model", url, options.headers["x-goog-api-key"], body.contents[0].parts[1].file_data.file_uri]);
-      if (options.headers["x-goog-api-key"] === "free-test") return new Response(null, {status: 503});
-      return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text: JSON.stringify(compactResult(1))}]}}]});
+      generations++;
+      const prompt = JSON.parse(options.body).contents[0].parts[0].text;
+      assert.match(prompt, /całą gazetkę/);
+      assert.match(prompt, /95 stron/);
+      return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text: JSON.stringify(compactResult(95, [{page: 95, productName: "Mleko"}]))}]}}]});
     }
-    throw new Error("Unexpected request");
-  }, true);
+    return fallback(url, options);
+  }, true, undefined, undefined, 95);
   const ctx = makeContext();
   await runJob(handler, ctx);
-  assert.equal(ctx.updates.at(-1).status, "complete");
-  const models = calls.filter(call => call[0] === "model");
-  assert.deepEqual(models.map(call => call[1].split("/models/")[1].split(":")[0]), ["gemini-flash-lite-latest", "gemini-3.1-flash-lite", "gemini-3.6-flash", "gemini-3.1-flash-lite"]);
-  assert.deepEqual(models.map(call => call[2]), ["free-test", "free-test", "free-test", "paid-test"]);
-  assert.equal(models[3][3], "https://example.test/4");
-  assert.deepEqual(calls.filter(call => call[0] === "init").map(call => call[1]), ["free-test", "free-test", "free-test", "paid-test"]);
-  assert.deepEqual(calls.filter(call => call[0] === "delete").map(call => call[1]), ["free-test", "free-test", "free-test", "paid-test"]);
-  const result = JSON.parse(ctx.updates.at(-1).resultJson);
-  assert.equal(result.diagnostics.requestedModel, "gemini-3.1-flash-lite");
-  const progress = JSON.parse(ctx.updates.at(-1).progressJson);
-  assert.deepEqual(progress.models.map(model => model.status), ["failed", "failed", "failed", "success"]);
-  assert.match(progress.models[0].detail, /HTTP 503/);
-  assert.match(progress.models[3].detail, /HTTP 200/);
-  assert.doesNotMatch(JSON.stringify(result.diagnostics), /free-test|paid-test|example\\.test/);
+  assert.deepEqual(uploaded, Buffer.from("%PDF-test"));
+  assert.equal(generations, 1);
+  assert.equal(ctx.queue.length, 0);
+  assert.equal(ctx.getJob().status, "complete");
+  assert.equal(JSON.parse(ctx.getJob().resultJson).offers[0].page, 95);
 });
 
-test("brak klucza płatnego kończy analizę po trzech modelach Google", async () => {
+test("przesyła oryginalny wielostronicowy PDF w jednym żądaniu", async () => {
+  const {createRequire} = require("node:module");
+  const convexRequire = createRequire(path.join(__dirname, "../../../packages/convex/package.json"));
+  const {PDFDocument} = convexRequire("pdf-lib");
+  const document = await PDFDocument.create();
+  for (let i = 0; i < 23; i++) document.addPage([200 + i, 300]);
+  const original = Buffer.from(await document.save());
+  const helperSource = fs.readFileSync(path.join(__dirname, "../../../packages/convex/lib/leafletPdf.ts"), "utf8");
+  const helperCode = ts.transpileModule(helperSource, {compilerOptions: {module: ts.ModuleKind.CommonJS}}).outputText;
+  const helper = {};
+  new Function("require", "exports", helperCode)(convexRequire, helper);
+  let uploaded;
+  let generations = 0;
+  const fallback = mockFetch({}, []);
+  const handler = loadAction(async (url, options = {}) => {
+    if (url === "https://upload.googleapis.com/file") uploaded = Buffer.from(await options.body.arrayBuffer());
+    if (url.includes(":generateContent")) {
+      generations++;
+      return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text: JSON.stringify(compactResult(23))}]}}]});
+    }
+    return fallback(url, options);
+  }, false, undefined, undefined, undefined, helper.getLeafletPdfPageCount);
+  const ctx = makeContext();
+  ctx.storage.get = async () => new Blob([original], {type: "application/pdf"});
+  await runJob(handler, ctx);
+  assert.equal(ctx.getJob().status, "complete");
+  assert.deepEqual(uploaded, original);
+  assert.equal(generations, 1);
+  assert.equal(JSON.parse(ctx.getJob().resultJson).source.pageCount, 23);
+});
+
+test("po trzech błędach analiza kończy się bez użycia płatnego klucza", async () => {
   const requests = [];
   const ctx = makeContext();
-  await runJob(loadAction(mockFetch({}, requests)), ctx);
-  assert.equal(requests.filter(value => typeof value === "string").length, 3);
-  assert.equal(ctx.updates.at(-1).status, "failed");
-  assert.match(ctx.updates.at(-1).error, /Płatny model nie jest skonfigurowany/);
+  await runJob(loadAction(mockFetch({}, requests), true), ctx);
+  assert.equal(requests.length, 3);
+  assert.equal(ctx.getJob().status, "failed");
+  assert.match(ctx.getJob().error, /Żaden z darmowych modeli/);
+  assert.equal(ctx.queue.length, 0);
+});
+
+test("stare zaplanowane wywołanie płatnego modelu nie wysyła zapytania", async () => {
+  const requests = [];
+  const ctx = makeContext();
+  ctx.setJob({status: "processing"});
+  await loadAction(mockFetch({}, requests), true)(ctx, {id: "job", modelIndex: 3});
+  assert.equal(requests.length, 0);
+  assert.equal(ctx.getJob().status, "failed");
+  assert.match(ctx.getJob().error, /Płatny model został wyłączony/);
+});
+
+test("stare zadanie podzielone na partie nie uruchamia nowego zapytania automatycznie", async () => {
+  const requests = [];
+  const ctx = makeContext();
+  ctx.setJob({status: "processing", analysisStateJson: JSON.stringify({nextPage: 10, pageCount: 95, offers: []})});
+  await loadAction(mockFetch({}, requests), true)(ctx, {id: "job", modelIndex: 0});
+  assert.equal(requests.length, 0);
+  assert.equal(ctx.getJob().status, "failed");
+  assert.match(ctx.getJob().error, /Wcześniejszy podział na części został wyłączony/);
 });
 
 test("sukces darmowego modelu nie uruchamia płatnego", async () => {
@@ -166,7 +213,7 @@ test("zapisuje postęp przed odpowiedzią modelu i po jej otrzymaniu", async () 
   const task = handler(ctx, {id: "job"});
   await started;
   const inFlight = JSON.parse(ctx.updates.at(-1).progressJson);
-  assert.equal(inFlight.models.length, 4);
+  assert.equal(inFlight.models.length, 3);
   assert.equal(inFlight.models[0].status, "running");
   assert.equal(inFlight.models[1].status, "waiting");
   assert.equal(typeof inFlight.models[0].startedAt, "number");
@@ -185,7 +232,7 @@ test("diagnostyka odróżnia liczbę ofert modelu od wyników po filtrowaniu", a
   const handler = loadAction(async (url, options) => {
     if (url.includes(":generateContent")) {
       const request = JSON.parse(options.body);
-      assert.match(request.contents[0].parts[0].text, /Przejrzyj kolejno wszystkie strony tego fragmentu/);
+      assert.match(request.contents[0].parts[0].text, /Przejrzyj kolejno wszystkie strony gazetki/);
       return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text: JSON.stringify(compactResult(6, [{page: 1, productName: "Mleko"}, {page: 4, productName: "Ser"}, {page: 4, productName: "Jogurt"}]))}]}}]});
     }
     return fallbackFetch(url, options);
@@ -285,7 +332,7 @@ test("błąd 503 rozpoczęcia przesyłania uruchamia następny darmowy model", a
   assert.match(generated[0], /gemini-3\.1-flash-lite/);
   assert.equal(ctx.updates.at(-1).status, "complete");
   const progress = JSON.parse(ctx.updates.at(-1).progressJson);
-  assert.deepEqual(progress.models.map(model => model.status), ["failed", "success", "skipped", "skipped"]);
+  assert.deepEqual(progress.models.map(model => model.status), ["failed", "success", "skipped"]);
   assert.match(progress.models[0].detail, /przygotować PDF/);
   assert.ok(progress.events.some(event => event.includes("HTTP 503")));
 });
@@ -313,195 +360,6 @@ test("usuwa plik Gemini, którego przetwarzanie się nie powiodło, przed nastę
   assert.ok(removedFiles[0].endsWith("/files/rejected"));
 });
 
-test("po trzech błędach przesyłania przechodzi do płatnego projektu Gemini", async () => {
-  let uploadStarts = 0;
-  const fallbackFetch = mockFetch({}, []);
-  const handler = loadAction(async (url, options = {}) => {
-    if (url.includes("/upload/v1beta/files") && ++uploadStarts <= 3) return new Response(null, {status: 503});
-    if (url.includes(":generateContent")) {
-      return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text: JSON.stringify(compactResult(1))}]}}]});
-    }
-    return fallbackFetch(url, options);
-  }, true);
-  const ctx = makeContext();
-  await runJob(handler, ctx);
-  assert.equal(uploadStarts, 4);
-  assert.equal(ctx.updates.at(-1).status, "complete");
-  assert.deepEqual(JSON.parse(ctx.updates.at(-1).progressJson).models.map(model => model.status), ["failed", "failed", "failed", "success"]);
-});
-
-test("błąd przesłania drugiej partii ponawia tylko tę partię i zachowuje wcześniejsze oferty", async () => {
-  let uploadAttempts = 0;
-  let deletedOriginal = 0;
-  const generatedPages = [];
-  const fallbackFetch = mockFetch({}, []);
-  const handler = loadAction(async (url, options = {}) => {
-    if (url === "https://upload.googleapis.com/file" && ++uploadAttempts === 2) return new Response(null, {status: 503});
-    if (url.includes(":generateContent")) {
-      assert.equal(deletedOriginal, 0);
-      const prompt = JSON.parse(options.body).contents[0].parts[0].text;
-      const firstPage = Number(prompt.match(/oryginalne strony (\d+)–/)[1]);
-      generatedPages.push(firstPage);
-      const text = JSON.stringify(compactResult(firstPage === 1 ? 10 : 2, [{page: 1, productName: firstPage === 1 ? "Mleko" : "Ryż"}]));
-      return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text}]}}]});
-    }
-    return fallbackFetch(url, options);
-  }, false, undefined, undefined, 12);
-  const ctx = makeContext();
-  ctx.storage.delete = async () => { deletedOriginal++; };
-  await runJob(handler, ctx);
-  assert.equal(ctx.updates.at(-1).status, "complete");
-  assert.equal(uploadAttempts, 3);
-  assert.deepEqual(generatedPages, [1, 11]);
-  assert.deepEqual(JSON.parse(ctx.updates.at(-1).resultJson).offers.map(offer => [offer.page, offer.productName]), [[1, "Mleko"], [11, "Ryż"]]);
-  assert.equal(deletedOriginal, 1);
-});
-
-test("po nieudanym przesłaniu we wszystkich modelach zgłasza błąd bez pełnego wyniku", async () => {
-  let uploadStarts = 0;
-  let deletedOriginal = 0;
-  const fallbackFetch = mockFetch({}, []);
-  const handler = loadAction(async (url, options = {}) => {
-    if (url.includes("/upload/v1beta/files") && ++uploadStarts > 1) return new Response(null, {status: 503});
-    if (url.includes(":generateContent")) {
-      const text = JSON.stringify(compactResult(10, [{page: 1, productName: "Mleko"}]));
-      return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text}]}}]});
-    }
-    return fallbackFetch(url, options);
-  }, true, undefined, undefined, 12);
-  const ctx = makeContext();
-  ctx.storage.delete = async () => { deletedOriginal++; };
-  await runJob(handler, ctx);
-  assert.equal(uploadStarts, 5);
-  assert.equal(ctx.updates.at(-1).status, "failed");
-  assert.equal(ctx.updates.at(-1).resultJson, undefined);
-  assert.match(ctx.updates.at(-1).error, /Wyczerpano próby analizy Gemini/);
-  assert.deepEqual(JSON.parse(ctx.updates.at(-1).progressJson).models.map(model => model.status), ["failed", "failed", "failed", "failed"]);
-  const savedStates = ctx.updates.filter(update => update.analysisStateJson !== undefined);
-  assert.equal(savedStates.length, 1);
-  assert.equal(JSON.parse(savedStates[0].analysisStateJson).offers[0].productName, "Mleko");
-  assert.equal(JSON.parse(ctx.getJob().analysisStateJson).nextPage, 10);
-  assert.equal(deletedOriginal, 0);
-});
-
-test("analizuje cały PDF partiami, ponawia tylko nieudaną partię i zachowuje daty gazetki", async () => {
-  const normalizerSource = fs.readFileSync(path.join(__dirname, "../../../packages/convex/lib/leafletNormalization.ts"), "utf8");
-  const normalizer = {};
-  new Function("exports", ts.transpileModule(normalizerSource, {compilerOptions: {module: ts.ModuleKind.CommonJS}}).outputText)(normalizer);
-  const requests = [];
-  const fallbackFetch = mockFetch({}, []);
-  const handler = loadAction(async (url, options) => {
-    if (!url.includes(":generateContent")) return fallbackFetch(url, options);
-    const prompt = JSON.parse(options.body).contents[0].parts[0].text;
-    const match = prompt.match(/oryginalne strony (\d+)–(\d+) z 23/);
-    assert.ok(match);
-    const first = Number(match[1]);
-    requests.push(first);
-    if (first === 11 && requests.filter(n => n === 11).length === 1) return new Response(null, {status: 503});
-    const end = Number(match[2]);
-    const response = compactResult(999, [
-      {page: 1, productName: "Produkt " + first, startsAt: null, endsAt: null},
-      {page: end - first + 1, productName: "Produkt " + end, startsAt: null, endsAt: null},
-    ]);
-    if (first === 1) { response.leafletStartsAt = "2026-12-10"; response.leafletEndsAt = "2026-12-16"; }
-    return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text: JSON.stringify(response)}]}}]});
-  }, false, undefined, normalizer.normalizeLeafletOffers, 23);
-  const ctx = makeContext();
-  let deletes = 0;
-  ctx.storage.delete = async () => { deletes++; };
-  await runJob(handler, ctx);
-  assert.equal(ctx.updates.at(-1).status, "complete");
-  const result = JSON.parse(ctx.updates.at(-1).resultJson);
-  assert.deepEqual(requests, [1, 11, 11, 21]);
-  assert.deepEqual(result.offers.map(offer => offer.page), [1, 10, 11, 20, 21, 23]);
-  assert.equal(result.source.pageCount, 23);
-  assert.ok(result.offers.every(offer => offer.startsAt === "2026-12-10" && offer.endsAt === "2026-12-16"));
-  assert.equal(deletes, 1);
-  assert.equal(ctx.updates.at(-1).analysisStateJson, "");
-});
-
-test("przesyła do Gemini wszystkie partie z prawdziwego wielostronicowego PDF", async () => {
-  const {createRequire} = require("node:module");
-  const convexRequire = createRequire(path.join(__dirname, "../../../packages/convex/package.json"));
-  const {PDFDocument} = convexRequire("pdf-lib");
-  const helperSource = fs.readFileSync(path.join(__dirname, "../../../packages/convex/lib/leafletPdf.ts"), "utf8");
-  const helper = {};
-  new Function("require", "exports", ts.transpileModule(helperSource, {compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022}}).outputText)(convexRequire, helper);
-  const pdf = await PDFDocument.create();
-  for (let i = 0; i < 12; i++) pdf.addPage([100 + i, 200]);
-  const bytes = await pdf.save();
-  const widths = [];
-  const fallbackFetch = mockFetch({}, []);
-  const handler = loadAction(async (url, options = {}) => {
-    if (url === "https://upload.googleapis.com/file") {
-      const fragment = await PDFDocument.load(await options.body.arrayBuffer());
-      widths.push(fragment.getPages().map(page => page.getWidth()));
-    }
-    if (url.includes(":generateContent")) {
-      const text = JSON.stringify(compactResult(widths.at(-1).length));
-      return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text}]}}]});
-    }
-    return fallbackFetch(url, options);
-  }, false, undefined, undefined, undefined, helper.makeLeafletPdfBatch);
-  const ctx = makeContext();
-  ctx.storage.get = async () => new Blob([bytes], {type: "application/pdf"});
-  await runJob(handler, ctx);
-  assert.equal(ctx.updates.at(-1).status, "complete");
-  assert.deepEqual(widths, [Array.from({length: 10}, (_, i) => 100 + i), [110, 111]]);
-  assert.equal(JSON.parse(ctx.updates.at(-1).resultJson).source.pageCount, 12);
-});
-
-test("błąd wszystkich modeli w kolejnej partii nie jest zgłaszany jako pełny wynik", async () => {
-  const starts = [];
-  const fallbackFetch = mockFetch({}, []);
-  const handler = loadAction(async (url, options = {}) => {
-    if (!url.includes(":generateContent")) return fallbackFetch(url, options);
-    const prompt = JSON.parse(options.body).contents[0].parts[0].text;
-    const start = Number(prompt.match(/oryginalne strony (\d+)–/)[1]);
-    starts.push(start);
-    if (start > 1) return new Response(null, {status: 503});
-    return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text: JSON.stringify(compactResult(10, [{page: 1, productName: "Mleko"}]))}]}}]});
-  }, true, undefined, undefined, 12);
-  const ctx = makeContext();
-  await runJob(handler, ctx);
-  assert.deepEqual(starts, [1, 11, 11, 11, 11]);
-  assert.equal(ctx.updates.at(-1).status, "failed");
-  assert.equal(ctx.updates.at(-1).resultJson, undefined);
-  assert.match(ctx.updates.at(-1).error, /Płatny model Gemini nie zakończył analizy/);
-});
-
-test("po błędzie wznawia od drugiej partii i łączy ją z wcześniejszymi wynikami", async () => {
-  const starts = [];
-  let outage = true;
-  let deletedOriginal = 0;
-  const fallbackFetch = mockFetch({}, []);
-  const handler = loadAction(async (url, options = {}) => {
-    if (!url.includes(":generateContent")) return fallbackFetch(url, options);
-    const prompt = JSON.parse(options.body).contents[0].parts[0].text;
-    const start = Number(prompt.match(/oryginalne strony (\d+)–/)[1]);
-    starts.push(start);
-    if (start === 11 && outage) return new Response(null, {status: 503});
-    const result = compactResult(10, [{page: 1, productName: start === 1 ? "Mleko" : "Ryż"}]);
-    if (start === 1) { result.leafletStartsAt = "2026-12-10"; result.leafletEndsAt = "2026-12-16"; }
-    return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text: JSON.stringify(result)}]}}]});
-  }, true, undefined, undefined, 12);
-  const ctx = makeContext();
-  ctx.storage.delete = async () => { deletedOriginal++; };
-  await runJob(handler, ctx);
-  assert.equal(ctx.getJob().status, "failed");
-  assert.equal(JSON.parse(ctx.getJob().analysisStateJson).nextPage, 10);
-  assert.equal(deletedOriginal, 0);
-  outage = false;
-  ctx.resume();
-  while (ctx.queue.length) await handler(ctx, ctx.queue.shift());
-  assert.deepEqual(starts, [1, 11, 11, 11, 11, 11]);
-  const completed = ctx.getJob();
-  assert.equal(completed.status, "complete");
-  assert.deepEqual(JSON.parse(completed.resultJson).offers.map(offer => [offer.page, offer.productName]), [[1, "Mleko"], [11, "Ryż"]]);
-  assert.equal(completed.analysisStateJson, "");
-  assert.equal(deletedOriginal, 1);
-});
-
 test("po błędzie opracowania końcowego wznawia bez ponownego wywołania AI", async () => {
   let generations = 0;
   const handler = loadAction(async (url, options = {}) => {
@@ -522,7 +380,7 @@ test("po błędzie opracowania końcowego wznawia bez ponownego wywołania AI", 
   ctx.storage.delete = async () => { deletedOriginal++; };
   await runJob(handler, ctx);
   assert.equal(ctx.getJob().status, "failed");
-  assert.equal(JSON.parse(ctx.getJob().analysisStateJson).nextPage, 1);
+  assert.equal(JSON.parse(ctx.getJob().analysisStateJson).mode, "whole");
   assert.equal(deletedOriginal, 0);
   ctx.resume();
   while (ctx.queue.length) await handler(ctx, ctx.queue.shift());
@@ -530,6 +388,55 @@ test("po błędzie opracowania końcowego wznawia bez ponownego wywołania AI", 
   assert.equal(generations, 1);
   assert.equal(JSON.parse(ctx.getJob().resultJson).offers[0].productName, "Mleko");
   assert.equal(deletedOriginal, 1);
+});
+
+test("zatrzymanie w trakcie zapytania przerywa oczekiwanie i nie uruchamia kolejnego modelu", async () => {
+  let started;
+  const generationStarted = new Promise(resolve => { started = resolve; });
+  let generations = 0;
+  const handler = loadAction(async (url, options = {}) => {
+    if (url.includes(":generateContent")) {
+      generations++;
+      started();
+      return new Promise((resolve, reject) => {
+        options.signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), {once: true});
+      });
+    }
+    return mockFetch({}, [])(url, options);
+  }, true);
+  const ctx = makeContext();
+  const running = runJob(handler, ctx);
+  await generationStarted;
+  ctx.cancel();
+  await running;
+  assert.equal(generations, 1);
+  assert.equal(ctx.getJob().status, "cancelled");
+  assert.equal(ctx.queue.length, 0);
+});
+
+test("uszkodzony zapis postępu kończy się błędem zamiast zawiesić zadanie", async () => {
+  const ctx = makeContext();
+  ctx.setJob({status: "processing", analysisStateJson: "{bad", progressJson: "{bad"});
+  const requests = [];
+  await runJob(loadAction(mockFetch({}, requests)), ctx);
+  assert.equal(ctx.getJob().status, "failed");
+  assert.match(ctx.getJob().error, /Nie można odczytać zapisanego postępu/);
+  assert.equal(requests.length, 0);
+});
+
+test("brak dostępu do stanu zatrzymuje analizę bez kolejnych zapytań", async () => {
+  const ctx = makeContext();
+  const originalQuery = ctx.runQuery;
+  ctx.runQuery = async (name, args) => {
+    if (name === "status") throw new Error("database unavailable");
+    return originalQuery(name, args);
+  };
+  const requests = [];
+  await runJob(loadAction(mockFetch({}, requests), true), ctx);
+  assert.equal(ctx.getJob().status, "failed");
+  assert.match(ctx.getJob().error, /Nie udało się sprawdzić stanu zadania/);
+  assert.equal(requests.length, 0);
+  assert.equal(ctx.queue.length, 0);
 });
 
 test("niepełny wynik Gemini uruchamia następny model", async () => {
@@ -566,7 +473,7 @@ test("niepoprawna skrócona oferta uruchamia następny model", async () => {
   await runJob(handler, ctx);
   assert.equal(requests.length, 2);
   assert.equal(ctx.updates.at(-1).status, "complete");
-  assert.deepEqual(JSON.parse(ctx.updates.at(-1).progressJson).models.map(model => model.status), ["failed", "success", "skipped", "skipped"]);
+  assert.deepEqual(JSON.parse(ctx.updates.at(-1).progressJson).models.map(model => model.status), ["failed", "success", "skipped"]);
 });
 
 test("analiza przyjmuje gazetkę 40 MiB, a odrzuca plik powyżej 45 MiB", async () => {

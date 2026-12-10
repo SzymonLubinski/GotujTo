@@ -22,12 +22,15 @@ new Function("require", "exports", code)(name => {
 }, functions);
 
 function makeContext(initial = {}) {
-  const job = {status: "processing", storageId: "file", analysisStateJson: JSON.stringify({nextPage: 10, offers: [{productName: "Mleko"}]}), ...initial};
+  const job = {status: "processing", storageId: "file", analysisStateJson: JSON.stringify({mode: "whole", pageCount: 10, offers: [{productName: "Mleko"}]}), ...initial};
   const scheduled = [];
   const deleted = [];
+  const cancellations = [];
   return {
-    job, scheduled, deleted,
-    db: {get: async () => ({...job}), system: {get: async () => deleted.length ? null : {_id: "file"}}, patch: async (_, patch) => {
+    job, scheduled, deleted, cancellations,
+    db: {get: async () => ({...job}), insert: async (_, entry) => { cancellations.push(entry); },
+      query: () => ({withIndex: () => ({first: async () => cancellations[0] ?? null})}),
+      system: {get: async () => deleted.length ? null : {_id: "file"}}, patch: async (_, patch) => {
       for (const [key, value] of Object.entries(patch)) {
         if (value === undefined) delete job[key]; else job[key] = value;
       }
@@ -45,7 +48,7 @@ test("błąd zachowuje postęp i planuje sprzątanie po 24 godzinach", async () 
   const before = Date.now();
   assert.equal(await functions.markFailed.handler(ctx, {id: "job", error: "błąd", progressJson: "{}", resumable: true}), true);
   assert.equal(ctx.job.status, "failed");
-  assert.equal(JSON.parse(ctx.job.analysisStateJson).nextPage, 10);
+  assert.equal(JSON.parse(ctx.job.analysisStateJson).mode, "whole");
   assert.ok(ctx.job.resumeExpiresAt >= before + 86400000);
   assert.equal(ctx.scheduled[0].name, "expire");
   assert.equal(ctx.scheduled[0].args.resumeExpiresAt, ctx.job.resumeExpiresAt);
@@ -61,9 +64,23 @@ test("wznowienie jest idempotentne, a stare sprzątanie nie usuwa aktywnego zada
   assert.deepEqual(await functions.resume.handler(ctx, {adminSecret: "admin", id: "job"}), {ok: true});
   assert.equal(ctx.scheduled.length, 1);
   assert.deepEqual(ctx.scheduled[0].args, {id: "job", modelIndex: 0});
-  assert.equal(JSON.parse(ctx.job.analysisStateJson).nextPage, 10);
+  assert.equal(JSON.parse(ctx.job.analysisStateJson).mode, "whole");
   await functions.expireRetainedAnalysis.handler(ctx, {id: "job", resumeExpiresAt: oldExpiry});
   assert.deepEqual(ctx.deleted, []);
+});
+
+test("ponowienie usuwa dawny zapis partii i nie łączy go z nową analizą całego PDF", async () => {
+  const ctx = makeContext({status: "failed", resumeExpiresAt: Date.now() + 100000,
+    analysisStateJson: JSON.stringify({nextPage: 10, pageCount: 95, offers: [{productName: "Mleko"}]})});
+  assert.deepEqual(await functions.resume.handler(ctx, {adminSecret: "admin", id: "job"}), {ok: true});
+  assert.equal(ctx.job.analysisStateJson, undefined);
+  assert.deepEqual(ctx.scheduled[0].args, {id: "job", modelIndex: 0});
+});
+
+test("nie można zaplanować dawnego płatnego modelu", async () => {
+  const ctx = makeContext();
+  assert.equal(await functions.scheduleNext.handler(ctx, {id: "job", modelIndex: 3}), false);
+  assert.equal(ctx.scheduled.length, 0);
 });
 
 test("sprzątanie usuwa tylko przeterminowany niezmieniony postęp", async () => {
@@ -97,4 +114,26 @@ test("brak PDF blokuje wznowienie, lecz umożliwia odrzucenie pozostałego post�
   assert.equal(ctx.scheduled.length, 0);
   assert.deepEqual(await functions.discard.handler(ctx, {adminSecret: "admin", id: "job"}), {ok: true});
   assert.equal(ctx.job.analysisStateJson, undefined);
+});
+
+test("zatrzymanie usuwa plik, blokuje aktualizację i planowanie dalszych partii", async () => {
+  const ctx = makeContext();
+  await assert.rejects(() => functions.cancel.handler(ctx, {adminSecret: "wrong", id: "job"}), /denied/);
+  assert.deepEqual(await functions.cancel.handler(ctx, {adminSecret: "admin", id: "job"}), {status: "cancelled"});
+  assert.equal(ctx.job.status, "cancelled");
+  assert.equal(await functions.getStatus.handler(ctx, {id: "job"}), "cancelled");
+  assert.equal(ctx.job.analysisStateJson, undefined);
+  assert.deepEqual(ctx.deleted, ["file"]);
+  assert.equal(await functions.update.handler(ctx, {id: "job", status: "processing", progressJson: "{}"}), false);
+  assert.equal(await functions.scheduleNext.handler(ctx, {id: "job", modelIndex: 3}), false);
+  assert.equal(ctx.scheduled.length, 0);
+  assert.deepEqual(await functions.cancel.handler(ctx, {adminSecret: "admin", id: "job"}), {status: "cancelled"});
+  assert.deepEqual(ctx.deleted, ["file"]);
+});
+
+test("zatrzymanie nie usuwa wyniku już zakończonej analizy", async () => {
+  const ctx = makeContext({status: "complete", resultJson: "{}"});
+  assert.deepEqual(await functions.cancel.handler(ctx, {adminSecret: "admin", id: "job"}), {status: "complete"});
+  assert.equal(ctx.job.resultJson, "{}");
+  assert.deepEqual(ctx.deleted, []);
 });

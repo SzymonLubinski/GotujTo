@@ -38,7 +38,44 @@ export const get = query({
 
 export const update = internalMutation({
   args: {id: v.id("leafletAnalysisJobs"), status: v.union(v.literal("processing"), v.literal("complete"), v.literal("failed")), resultJson: v.optional(v.string()), error: v.optional(v.string()), progressJson: v.optional(v.string()), analysisStateJson: v.optional(v.string())},
-  handler: async (ctx, {id, ...patch}) => { if (await ctx.db.get(id)) await ctx.db.patch(id, patch); },
+  handler: async (ctx, {id, ...patch}) => {
+    const job = await ctx.db.get(id);
+    if (!job || !["queued", "processing"].includes(job.status)) return false;
+    await ctx.db.patch(id, patch);
+    return true;
+  },
+});
+
+export const getStatus = internalQuery({
+  args: {id: v.id("leafletAnalysisJobs")},
+  // Avoid repeatedly reading a potentially large checkpoint while Gemini runs.
+  handler: async (ctx, {id}) => (await ctx.db.query("leafletAnalysisCancellations").withIndex("by_job", q => q.eq("jobId", id)).first()) ? "cancelled" : "processing",
+});
+
+// Checking the status and scheduling must happen in one transaction.
+export const scheduleNext = internalMutation({
+  args: {id: v.id("leafletAnalysisJobs"), modelIndex: v.number()},
+  handler: async (ctx, {id, modelIndex}) => {
+    if (!Number.isInteger(modelIndex) || modelIndex < 0 || modelIndex > 2) return false;
+    const job = await ctx.db.get(id);
+    if (!job || job.status !== "processing") return false;
+    await ctx.scheduler.runAfter(0, (internal as any).leafletAnalyze.analyze, {id, modelIndex});
+    return true;
+  },
+});
+
+export const cancel = mutation({
+  args: {adminSecret: v.string(), id: v.id("leafletAnalysisJobs")},
+  handler: async (ctx, {adminSecret, id}) => {
+    requireAdmin(adminSecret);
+    const job = await ctx.db.get(id);
+    if (!job) return {status: "missing" as const};
+    if (job.status !== "queued" && job.status !== "processing") return {status: job.status};
+    await ctx.db.insert("leafletAnalysisCancellations", {jobId: id});
+    await ctx.db.patch(id, {status: "cancelled", analysisStateJson: undefined, resumeExpiresAt: undefined});
+    if (await ctx.db.system.get("_storage", job.storageId)) await ctx.storage.delete(job.storageId);
+    return {status: "cancelled" as const};
+  },
 });
 
 // Store the checkpoint and arrange cleanup in the same transaction that marks the job failed.
@@ -69,7 +106,12 @@ export const resume = mutation({
       return {ok: false as const, reason: "expired" as const};
     }
     if (!await ctx.db.system.get("_storage", job.storageId)) return {ok: false as const, reason: "file_missing" as const};
-    await ctx.db.patch(id, {status: "processing", error: undefined, resumeExpiresAt: undefined});
+    let analysisStateJson = job.analysisStateJson;
+    if (analysisStateJson) {
+      try { if (JSON.parse(analysisStateJson)?.mode !== "whole") analysisStateJson = undefined; }
+      catch { analysisStateJson = undefined; }
+    }
+    await ctx.db.patch(id, {status: "processing", error: undefined, resumeExpiresAt: undefined, analysisStateJson});
     await ctx.scheduler.runAfter(0, (internal as any).leafletAnalyze.analyze, {id, modelIndex: 0});
     return {ok: true as const};
   },

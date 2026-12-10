@@ -153,7 +153,12 @@ export async function startLeafletAnalysisAction(storageId: Id<"_storage">, file
 
 export async function getLeafletAnalysisAction(id: string) {
     await requireAdminRequest();
-    return fetchQuery((api as any).leafletGemini.get, {adminSecret: getAdminSecret(), id}) as Promise<{status: "queued" | "processing" | "complete" | "failed"; resultJson?: string; error?: string; progressJson?: string; resumeExpiresAt?: number} | null>;
+    return fetchQuery((api as any).leafletGemini.get, {adminSecret: getAdminSecret(), id}) as Promise<{status: "queued" | "processing" | "complete" | "failed" | "cancelled"; resultJson?: string; error?: string; progressJson?: string; resumeExpiresAt?: number} | null>;
+}
+
+export async function cancelLeafletAnalysisAction(id: string) {
+    await requireAdminRequest();
+    return fetchMutation((api as any).leafletGemini.cancel, {adminSecret: getAdminSecret(), id}) as Promise<{status: "queued" | "processing" | "complete" | "failed" | "cancelled" | "missing"}>;
 }
 
 export async function resumeLeafletAnalysisAction(id: string) {
