@@ -44,7 +44,7 @@ export default function ShortItem({ item, index, isActive, isNearby, isMuted, is
                 <DealContent
                     dealIngredientCount={item.dealIngredientCount ?? item.matchedGroups}
                     dealStores={item.dealStores}
-                    thrift={item.thrift}
+                    requiredGroups={item.requiredGroups}
                 >
                     <ShortItemFooter
                         item={item}

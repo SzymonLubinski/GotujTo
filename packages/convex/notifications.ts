@@ -4,7 +4,6 @@ import {api, internal} from "./_generated/api";
 import {authComponent} from "./auth";
 import {requireAdmin} from "./lib/requireAdmin";
 import {stores} from "../shared/data/stableData";
-import {getIngredientLabel} from "../shared/functions/getIngredientLabel";
 import {sendPushBatches} from "./lib/pushDelivery";
 import {getEligibleNewsletterAddress} from "./lib/newsletterRecipient";
 
@@ -261,15 +260,6 @@ function escapeHtml(value: string) {
     })[character] ?? character);
 }
 
-function formatSavings(value: number) {
-    return new Intl.NumberFormat("pl-PL", {
-        style: "currency",
-        currency: "PLN",
-        minimumFractionDigits: value % 1 === 0 ? 0 : 2,
-        maximumFractionDigits: 2,
-    }).format(value);
-}
-
 export const sendPromotionNewsletter = internalAction({
     args: {
         recipientIds: v.optional(v.array(v.id("newsletterRecipients"))),
@@ -304,18 +294,16 @@ export const sendPromotionNewsletter = internalAction({
         const recipeRows = highlights.map(item => {
             const recipeUrl = `https://gotujto.com/recipe/${item.recipe._id}`;
             const imageUrl = item.recipe.images[0];
-            const savings = item.thrift > 0
-                ? `<p style="margin:0 0 8px;color:#65a30d;font-weight:700">Taniej do ok. ${escapeHtml(formatSavings(item.thrift))}!</p>`
-                : "";
+            const storesText = item.dealStores.map(escapeHtml).join(", ");
             const image = imageUrl
                 ? `<img src="${escapeHtml(imageUrl)}" alt="${escapeHtml(item.recipe.name)}" width="560" style="display:block;width:100%;max-width:560px;height:180px;object-fit:cover;border-radius:12px;margin:0 0 14px" />`
                 : "";
 
-            return `<li style="list-style:none;margin:0 0 20px;padding:18px;border:1px solid #e4e4e7;border-radius:16px">${image}<a href="${recipeUrl}" style="color:#18181b;font-size:18px;font-weight:700;text-decoration:none">${escapeHtml(item.recipe.name)}</a><p style="margin:10px 0 8px;color:#52525b">W promocji: ${item.dealIngredientCount} ${getIngredientLabel(item.dealIngredientCount)}</p>${savings}<a href="${recipeUrl}" style="color:#65a30d;font-weight:700">Zobacz przepis</a></li>`;
+            return `<li style="list-style:none;margin:0 0 20px;padding:18px;border:1px solid #e4e4e7;border-radius:16px">${image}<a href="${recipeUrl}" style="color:#18181b;font-size:18px;font-weight:700;text-decoration:none">${escapeHtml(item.recipe.name)}</a><p style="margin:10px 0 8px;color:#52525b">W promocji: ${item.dealIngredientCount} z ${item.requiredGroups} składników${storesText ? ` · ${storesText}` : ""}</p><a href="${recipeUrl}" style="color:#65a30d;font-weight:700">Zobacz przepis</a></li>`;
         }).join("");
         const textRecipes = highlights.map(item => {
-            const savings = item.thrift > 0 ? `, Taniej do ok. ${formatSavings(item.thrift)}!` : "";
-            return `- ${item.recipe.name} (W promocji: ${item.dealIngredientCount} ${getIngredientLabel(item.dealIngredientCount)}${savings})\n  https://gotujto.com/recipe/${item.recipe._id}`;
+            const shops = item.dealStores.length ? ` · ${item.dealStores.join(", ")}` : "";
+            return `- ${item.recipe.name} (W promocji: ${item.dealIngredientCount} z ${item.requiredGroups} składników${shops})\n  https://gotujto.com/recipe/${item.recipe._id}`;
         }).join("\n");
         const results = await Promise.allSettled(recipientIds.map(async recipientId => {
             const recipient = await ctx.runMutation(internal.notifications.prepareNewsletterRecipient, {recipientId});

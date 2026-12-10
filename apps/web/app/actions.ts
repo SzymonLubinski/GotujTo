@@ -82,12 +82,6 @@ export async function addDealsAction(value: DealsFormValues) {
         }
 
         const data = parsed.data.deals.map(item => {
-            const lowerBy =
-                item.dealPrice !== undefined &&
-                item.regularPrice !== undefined
-                    ? item.regularPrice - item.dealPrice
-                    : undefined;
-
             return {
                 ...item,
                 promotionDescription:
@@ -95,7 +89,6 @@ export async function addDealsAction(value: DealsFormValues) {
                     undefined,
                 startsAt: new Date(item.startsAt).getTime(),
                 endsAt: new Date(item.endsAt).getTime(),
-                lowerBy,
             };
         });
         const result = await fetchMutation(api.deals.createDeals, {

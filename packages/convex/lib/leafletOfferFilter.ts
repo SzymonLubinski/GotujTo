@@ -1,6 +1,6 @@
 import {normalizeLeafletNameVariant} from "./leafletProductMatch";
 
-type Offer = {productName?: unknown; dealPrice?: unknown; regularPrice?: unknown};
+type Offer = {productName?: unknown; promotionDescription?: unknown; unit?: unknown; startsAt?: unknown; endsAt?: unknown};
 
 // Match only clear product names; ambiguous ready meals are also handled by the model.
 const excludedNames = [
@@ -17,6 +17,8 @@ const excludedNames = [
 
 // JS word boundaries are ASCII-only, so use Unicode-aware boundaries for Polish names.
 function isExcludedName(name: string) {
+  const isRawDough = /(?:^|[^\p{L}\p{N}])ciasto\s+(?:na|do)\s+(?:pierog\p{L}*|krokiet\p{L}*)(?:$|[^\p{L}\p{N}])/u.test(name);
+  if (!isRawDough && /(?:^|[^\p{L}\p{N}])(?:pierog\p{L}*|krokiet\p{L}*)(?:$|[^\p{L}\p{N}])/u.test(name)) return true;
   return excludedNames.some(pattern => {
     const body = pattern.source.replace(/\\b/g, "");
     const unicodePattern = new RegExp(`(?<![\\p{L}\\p{N}])(?:${body})(?![\\p{L}\\p{N}])`, pattern.flags);
@@ -27,16 +29,13 @@ function isExcludedName(name: string) {
 export function filterLeafletOffers<T extends Offer>(offers: T[]) {
   const seen = new Set<string>();
   const result: T[] = [];
-  const counts = {excluded: 0, missingRegularPrice: 0, duplicates: 0};
+  const counts = {excluded: 0, duplicates: 0};
   for (const offer of offers) {
     const name = typeof offer.productName === "string" ? normalizeLeafletNameVariant(offer.productName) : "";
     if (name && isExcludedName(name)) { counts.excluded++; continue; }
-    if (typeof offer.regularPrice !== "number" || !Number.isFinite(offer.regularPrice) || offer.regularPrice <= 0) {
-      counts.missingRegularPrice++;
-      continue;
-    }
-    if (name && typeof offer.dealPrice === "number" && Number.isFinite(offer.dealPrice)) {
-      const key = JSON.stringify([name, offer.dealPrice]);
+    if (name) {
+      const normalize = (value: unknown) => typeof value === "string" ? normalizeLeafletNameVariant(value) : "";
+      const key = JSON.stringify([name, normalize(offer.promotionDescription), normalize(offer.unit), offer.startsAt ?? null, offer.endsAt ?? null]);
       if (seen.has(key)) { counts.duplicates++; continue; }
       seen.add(key);
     }

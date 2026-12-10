@@ -25,11 +25,17 @@ export const start = mutation({
 
 export const get = query({
   args: {adminSecret: v.string(), id: v.id("leafletAnalysisJobs")},
-  handler: async (ctx, {adminSecret, id}) => { requireAdmin(adminSecret); return ctx.db.get(id); },
+  handler: async (ctx, {adminSecret, id}) => {
+    requireAdmin(adminSecret);
+    const job = await ctx.db.get(id);
+    if (!job) return null;
+    const {analysisStateJson: _analysisStateJson, ...publicJob} = job;
+    return publicJob;
+  },
 });
 
 export const update = internalMutation({
-  args: {id: v.id("leafletAnalysisJobs"), status: v.union(v.literal("processing"), v.literal("complete"), v.literal("failed")), resultJson: v.optional(v.string()), error: v.optional(v.string()), progressJson: v.optional(v.string())},
+  args: {id: v.id("leafletAnalysisJobs"), status: v.union(v.literal("processing"), v.literal("complete"), v.literal("failed")), resultJson: v.optional(v.string()), error: v.optional(v.string()), progressJson: v.optional(v.string()), analysisStateJson: v.optional(v.string())},
   handler: async (ctx, {id, ...patch}) => { if (await ctx.db.get(id)) await ctx.db.patch(id, patch); },
 });
 

@@ -11,7 +11,6 @@ import {stores} from "@gotujto/shared/data/stableData"
 import {Button} from "@/components/ui/button"
 import LeafletMatchManager, {type LeafletMatch} from "./LeafletMatchManager"
 
-const nullablePrice = z.number().positive().finite().nullable()
 const offerSchema = z.object({
     page: z.number().int().positive(),
     productName: z.string().trim().min(1).max(300),
@@ -23,8 +22,6 @@ const offerSchema = z.object({
     aiMatchedProductId: z.string().nullable().optional(),
     aiMatchedProductName: z.string().nullable().optional(),
     aiMatchUnavailable: z.boolean().optional(),
-    dealPrice: nullablePrice,
-    regularPrice: nullablePrice,
     promotionDescription: z.string().nullable(),
     startsAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
     endsAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
@@ -40,7 +37,7 @@ const resultSchema = z.object({
     errors: z.array(z.object({page: z.number().int().positive(), message: z.string().max(1000)})).max(2000).optional(),
     diagnostics: z.object({requestedModel: z.string(), modelVersion: z.string().nullable(), pagesWithOffers: z.number().int().nonnegative().optional(), trace: z.array(z.string()).max(30)}).optional(),
     ignoredCount: z.number().int().nonnegative().optional(),
-    filterStats: z.object({excluded: z.number().int().nonnegative(), missingRegularPrice: z.number().int().nonnegative(), duplicates: z.number().int().nonnegative()}).optional(),
+    filterStats: z.object({excluded: z.number().int().nonnegative(), duplicates: z.number().int().nonnegative()}).optional(),
 })
 
 const progressSchema = z.object({
@@ -297,7 +294,7 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
                         <h3 className="text-lg font-semibold">Propozycje z gazetki</h3>
                         <p className="break-words text-sm text-muted-foreground">{result.store} · {result.source.name} · {result.offers.length} propozycji · zaznaczono {selected.size}</p>
                         {!!result.ignoredCount && <p className="text-xs text-muted-foreground">Pominięto ignorowane pozycje: {result.ignoredCount}.</p>}
-                        {result.filterStats && <p className="text-xs text-muted-foreground">Filtr po analizie: wykluczone produkty: {result.filterStats.excluded}, brak ceny regularnej lub możliwości jej oszacowania: {result.filterStats.missingRegularPrice}, duplikaty: {result.filterStats.duplicates}. Gemini mogło pominąć dodatkowe pozycje.</p>}
+                        {result.filterStats && <p className="text-xs text-muted-foreground">Filtr po analizie: wykluczone produkty: {result.filterStats.excluded}, duplikaty: {result.filterStats.duplicates}. Gemini mogło pominąć dodatkowe pozycje.</p>}
                     </div>
                     {result.offers.length > 0 && <div className="flex flex-wrap gap-2">
                         <Button type="button" variant="outline" size="sm" disabled={!!ignoreBusy} onClick={() => setSelected(new Set(result.offers.map((_, i) => i)))}>Zaznacz wszystkie</Button>
@@ -309,9 +306,9 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
                     <ul className="mt-2 list-inside list-disc">{result.errors.map((item, index) => <li key={index}>Strona {item.page}: {item.message}</li>)}</ul>
                 </div>}
                 {result.source.pageCount >= 20 && result.diagnostics?.pagesWithOffers !== undefined && result.diagnostics.pagesWithOffers * 10 <= result.source.pageCount && <p role="alert" className="rounded-xl border border-orange-500 p-3 text-sm">
-                    Model zwrócił oferty z {result.diagnostics.pagesWithOffers} z {result.source.pageCount} stron według własnego odczytu. Sprawdź gazetkę: mała liczba stron z ofertami może oznaczać pominięcia, ale sama w sobie nie jest na to dowodem.
+                    Model zwrócił oferty z {result.diagnostics.pagesWithOffers} z {result.source.pageCount} stron PDF. Mała liczba stron z ofertami może oznaczać pominięcia, ale sama w sobie nie jest na to dowodem.
                 </p>}
-                <p className="text-sm text-muted-foreground">Sprawdź nazwy, dopasowania, ceny i daty z gazetką. AI może pominąć produkty lub strony.</p>
+                <p className="text-sm text-muted-foreground">Sprawdź nazwy, dopasowania, warunki i daty z gazetką. AI może pominąć produkty lub strony.</p>
                 {result.offers.length === 0 && <p className="rounded-xl border p-4 text-sm text-muted-foreground">Brak propozycji do wyświetlenia.</p>}
 
                 <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,0.85fr)]">
@@ -346,13 +343,7 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
                         <label className="block text-xs font-medium text-muted-foreground">Popraw nazwę produktu z gazetki
                             <input className="mt-1 w-full rounded-lg border bg-background p-2.5 text-sm text-foreground" value={offer.productName} onChange={e => editOffer(index, {productName: e.target.value, matchedProductId: null, matchedProductName: null, matchUnavailable: false, matchSource: null, aiMatchedProductId: null, aiMatchedProductName: null, aiMatchUnavailable: false})} />
                         </label>
-                        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-                            <label className="text-xs font-medium text-muted-foreground">Cena promocyjna (zł)
-                                <input className="mt-1 w-full rounded-lg border bg-background p-2.5 text-sm text-foreground" type="number" min="0.01" step="0.01" value={offer.dealPrice ?? ""} onChange={e => editOffer(index, {dealPrice: e.target.value === "" ? null : e.target.valueAsNumber})} />
-                            </label>
-                            <label className="text-xs font-medium text-muted-foreground">Cena regularna (zł)
-                                <input className="mt-1 w-full rounded-lg border bg-background p-2.5 text-sm text-foreground" type="number" min="0.01" step="0.01" value={offer.regularPrice ?? ""} onChange={e => editOffer(index, {regularPrice: e.target.value === "" ? null : e.target.valueAsNumber})} />
-                            </label>
+                        <div className="grid grid-cols-2 gap-3">
                             <label className="text-xs font-medium text-muted-foreground">Od
                                 <input className="mt-1 w-full min-w-0 rounded-lg border bg-background p-2.5 text-sm text-foreground" type="date" value={offer.startsAt ?? ""} onChange={e => editOffer(index, {startsAt: e.target.value || null})} />
                             </label>

@@ -6,7 +6,7 @@ import { zodResolver } from "@hookform/resolvers/zod"
 import { Plus, Trash2 } from "lucide-react"
 import type { Id } from "@gotujto/convex/_generated/dataModel"
 import { dealsFormSchema, type DealsFormValues } from "@/lib/schemas/deals"
-import {DateTimeController, InputController, NumberInputController} from "@/components/controllers";
+import {DateTimeController, InputController} from "@/components/controllers";
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { FieldGroup } from "@/components/ui/field"
@@ -30,8 +30,6 @@ function createInitialDeal(): DealsFormValues["deals"][number] {
     return {
         productId: "" as Id<"products">,
         store: "Lidl",
-        dealPrice: undefined,
-        regularPrice: undefined,
         promotionDescription: "",
         startsAt: toDateTimeLocalValue(startsAt),
         endsAt: toDateTimeLocalValue(endsAt),
@@ -99,8 +97,6 @@ export default function DealsForm() {
         const imported = offers.map(offer => ({
             productId: (offer.matchedProductId || "") as Id<"products">,
             store: result.store,
-            dealPrice: offer.dealPrice ?? undefined,
-            regularPrice: offer.regularPrice ?? undefined,
             promotionDescription: offer.promotionDescription ?? "",
             startsAt: offer.startsAt ? `${offer.startsAt}T00:00` : "",
             endsAt: offer.endsAt ? `${offer.endsAt}T00:00` : "",
@@ -181,14 +177,7 @@ export default function DealsForm() {
                                             <p className="text-xs text-muted-foreground">Zapamiętywana nazwa: {sourceOffers[index]?.productName}</p>
                                             {matchMessages[deal.id] && <p role="status" className={matchMessages[deal.id]?.ok ? "text-sm text-green-500" : "text-sm text-destructive"}>{matchMessages[deal.id]?.message}</p>}
                                         </div>}
-                                        <div className="grid gap-4 sm:grid-cols-3">
-                                            <NumberInputController name={`deals.${index}.dealPrice` as const}
-                                                                   label="Cena promocyjna"
-                                            />
-                                            <NumberInputController name={`deals.${index}.regularPrice` as const}
-                                                                   label="Cena regularna"
-                                                                   placeholder="Opcjonalnie"
-                                            />
+                                        <div>
                                             <InputController name={`deals.${index}.promotionDescription` as const}
                                                              label="Opis promocji"
                                                              placeholder="np. 2 + 1 gratis"

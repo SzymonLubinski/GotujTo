@@ -1,28 +1,18 @@
 import type {ReactNode} from "react";
 import {Store} from "lucide-react";
 
-import {getIngredientLabel} from "@gotujto/shared/functions/getIngredientLabel";
 
 type DealContentProps = {
     dealIngredientCount: number;
     dealStores?: string[];
-    thrift: number;
+    requiredGroups: number;
     children: ReactNode;
 };
-
-function formatSavings(value: number) {
-    return new Intl.NumberFormat("pl-PL", {
-        style: "currency",
-        currency: "PLN",
-        minimumFractionDigits: value % 1 === 0 ? 0 : 2,
-        maximumFractionDigits: 2,
-    }).format(value);
-}
 
 export default function DealContent({
     dealIngredientCount,
     dealStores,
-    thrift,
+    requiredGroups,
     children,
 }: DealContentProps) {
     const stores = Array.isArray(dealStores) ? [...new Set(dealStores)] : [];
@@ -31,14 +21,9 @@ export default function DealContent({
         <div className="pointer-events-none absolute inset-0 z-30 flex h-full w-full flex-col justify-between text-white">
             <div className="max-w-[calc(100%-4.5rem)] p-6 pt-20">
                 <div className="rounded-2xl border border-white/15 bg-black/65 p-3.5 shadow-xl backdrop-blur-sm">
-                    {thrift > 0 && (
-                        <p className="text-lg font-bold text-lime-300">
-                            Taniej do ok. {formatSavings(thrift)}!
-                        </p>
-                    )}
-                    <div className={thrift > 0 ? "mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-white/90" : "flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-white/90"}>
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-white/90">
                         <span>
-                            W promocji: {dealIngredientCount} {getIngredientLabel(dealIngredientCount)}
+                            W promocji: {dealIngredientCount} z {requiredGroups} składników
                         </span>
 
                         {stores.length > 0 && (

@@ -13,6 +13,7 @@ import {type Doc, type Id} from "./_generated/dataModel";
 import {customaryUnits, dietTypes, mealTypes, metricUnits, occasions, stores} from "../shared/data/stableData";
 import {requireAdmin} from "./lib/requireAdmin";
 import {internal} from "./_generated/api";
+import {countDealIngredients, isBasicSeasoning} from "./lib/dealIngredientCounts";
 
 const DEFAULT_DEALS_LIMIT = 30;
 const MAX_DEALS_LIMIT = 30;
@@ -129,9 +130,6 @@ type RecipeCandidate = {
     matchedGroups: Set<number>;
     requiredGroups: number;
     matchPercentage: number;
-    thrift: number;
-    dealIngredientCount: number;
-    dealStores: Doc<"deals">["store"][];
 };
 
 type RecipeCandidateWithDetails = RecipeCandidate & {
@@ -912,28 +910,11 @@ export const getRecipesByDeals = query({
             )
         ).flat();
 
-        const bestDealByProductId = new Map<
-            Id<"products">,
-            Doc<"deals">
-        >();
-
-        for (const deal of deals) {
-            const currentDeal = bestDealByProductId.get(deal.productId);
-
-            if (
-                !currentDeal ||
-                (deal.lowerBy ?? 0) >
-                (currentDeal.lowerBy ?? 0)
-            ) {
-                bestDealByProductId.set(deal.productId, deal);
-            }
-        }
-
-        const candidates = await getRecipeCandidates(
-            ctx,
-            [...bestDealByProductId.keys()],
-            bestDealByProductId,
-        );
+        const productIds = [...new Set(deals.map(deal => deal.productId))];
+        const products = await Promise.all(productIds.map(id => ctx.db.get(id)));
+        const names = new Map(products.flatMap(product => product ? [[product._id, product.name] as const] : []));
+        const promotedIds = productIds.filter(id => !isBasicSeasoning(names.get(id)));
+        const candidates = await getRecipeCandidates(ctx, promotedIds);
         if (args.randomSeed) {
             candidates.sort((first, second) =>
                 getSeededScore(args.randomSeed!, first.recipeId) -
@@ -942,21 +923,25 @@ export const getRecipesByDeals = query({
         } else {
             candidates.sort(compareRecipeCandidates);
         }
-        const selectedCandidates = await getCandidateDetails(
-            ctx,
-            candidates.slice(0, resultLimit),
-        );
-        const evaluatedCandidates = selectedCandidates.map(candidate => ({
-            candidate,
-            match: getFunc2(
-                candidate.ingredients,
-                candidate.matchedProductIds,
-            ),
-        }));
+        const evaluatedCandidates: {candidate: RecipeCandidateWithDetails; match: RecipeMatch; matchedIds: Set<Id<"products">>; dealStores: Doc<"deals">["store"][]}[] = [];
+        for (let offset = 0; offset < candidates.length && evaluatedCandidates.length < resultLimit; offset += resultLimit) {
+            const batch = await getCandidateDetails(ctx, candidates.slice(offset, offset + resultLimit));
+            const missingIds = [...new Set(batch.flatMap(candidate => candidate.ingredients.map(item => item.productId)))].filter(id => !names.has(id));
+            const missingProducts = await Promise.all(missingIds.map(id => ctx.db.get(id)));
+            for (const product of missingProducts) if (product) names.set(product._id, product.name);
+            for (const candidate of batch) {
+                const counts = countDealIngredients(candidate.ingredients, candidate.matchedProductIds, names);
+                if (!counts.matchedGroups) continue;
+                const match = getFunc2(counts.eligibleIngredients, counts.matchedIds);
+                const dealStores = [...new Set(deals.filter(deal => counts.matchedIds.has(deal.productId)).map(deal => deal.store))];
+                evaluatedCandidates.push({candidate, match, matchedIds: counts.matchedIds, dealStores});
+                if (evaluatedCandidates.length >= resultLimit) break;
+            }
+        }
 
         return await Promise.all(
             evaluatedCandidates
-                .map(async ({candidate, match}) => {
+                .map(async ({candidate, match, matchedIds, dealStores}) => {
                     const media = await getRecipeMedia(ctx, candidate.recipe);
 
                     return {
@@ -965,11 +950,10 @@ export const getRecipesByDeals = query({
                         requiredGroups: match.requiredGroups,
                         source: "deals" as const,
                         matchedGroups: match.matchedGroups,
-                        thrift: candidate.thrift,
-                        dealIngredientCount: candidate.dealIngredientCount,
-                        dealStores: candidate.dealStores,
+                        dealIngredientCount: match.matchedGroups,
+                        dealStores,
                         matchPercentage: match.matchPercentage,
-                        dealProductIds: [...candidate.matchedProductIds],
+                        dealProductIds: [...matchedIds],
                         fridgeProductIds: [] as Id<"products">[],
                     };
                 }),
@@ -1203,7 +1187,6 @@ async function getRecipeMedia(ctx: QueryCtx, recipe: Doc<"recipes">) {
 async function getRecipeCandidates(
     ctx: QueryCtx,
     productIds: Id<"products">[],
-    dealsByProductId?: ReadonlyMap<Id<"products">, Doc<"deals">>,
 ): Promise<RecipeCandidate[]> {
     const uniqueProductIds = [...new Set(productIds)];
 
@@ -1227,7 +1210,6 @@ async function getRecipeCandidates(
             matchedProductIds: Set<Id<"products">>;
             matchedGroups: Set<number>;
             requiredGroups: number;
-            dealsByGroup: Map<number, Doc<"deals">>;
         }
     >();
 
@@ -1236,7 +1218,6 @@ async function getRecipeCandidates(
             matchedProductIds: new Set<Id<"products">>(),
             matchedGroups: new Set<number>(),
             requiredGroups: 0,
-            dealsByGroup: new Map<number, Doc<"deals">>(),
         };
 
         candidate.matchedProductIds.add(ingredient.productId);
@@ -1246,17 +1227,6 @@ async function getRecipeCandidates(
             ingredient.requiredIngredientGroups ?? 0,
         );
 
-        const deal = dealsByProductId?.get(ingredient.productId);
-        const currentGroupDeal = candidate.dealsByGroup.get(
-            ingredient.substitutionGroup,
-        );
-
-        if (
-            deal
-            && (!currentGroupDeal || (deal.lowerBy ?? 0) > (currentGroupDeal.lowerBy ?? 0))
-        ) {
-            candidate.dealsByGroup.set(ingredient.substitutionGroup, deal);
-        }
         candidatesByRecipeId.set(ingredient.recipeId, candidate);
     }
 
@@ -1266,8 +1236,6 @@ async function getRecipeCandidates(
                 return [];
             }
 
-            const matchedDeals = [...candidate.dealsByGroup.values()];
-
             return [{
                 recipeId,
                 matchedProductIds: candidate.matchedProductIds,
@@ -1276,10 +1244,6 @@ async function getRecipeCandidates(
                 matchPercentage: Math.round(
                     (candidate.matchedGroups.size / candidate.requiredGroups) * 100,
                 ),
-                thrift: matchedDeals
-                    .reduce((total, deal) => total + (deal.lowerBy ?? 0), 0),
-                dealIngredientCount: matchedDeals.length,
-                dealStores: [...new Set(matchedDeals.map(deal => deal.store))],
             }];
         },
     );
@@ -1322,10 +1286,6 @@ function compareRecipeCandidates(
 
     if (second.matchedGroups.size !== first.matchedGroups.size) {
         return second.matchedGroups.size - first.matchedGroups.size;
-    }
-
-    if (second.thrift !== first.thrift) {
-        return second.thrift - first.thrift;
     }
 
     return first.recipeId < second.recipeId ? -1 : 1;

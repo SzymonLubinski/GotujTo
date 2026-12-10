@@ -5,6 +5,7 @@ import {useQuery} from "convex/react";
 import {Clock, Tag, UserRound, Users} from "lucide-react-native";
 import {api} from "@gotujto/convex/_generated/api";
 import {type Id} from "@gotujto/convex/_generated/dataModel";
+import {countDealIngredients} from "@gotujto/convex/lib/dealIngredientCounts";
 import {useSelectedStores} from "@/providers/SelectedStoresContext";
 import {Text} from "@/components/ui/text";
 import RecipeHeader from "@/components/Recipe/RecipeHeader";
@@ -105,13 +106,10 @@ export default function RecipeDetailsScreen() {
     const {recipe, ingredientGroups, steps} = result;
     const ownedIngredients = ingredientGroups.filter(group => group.ingredients[0].inFridge).length;
 
-    const promotedIngredients = ingredientGroups.filter(group => {
-        const ingredient = group.ingredients[0];
-
-        return ingredient
-            ? dealStoresByProductId.has(ingredient.productId)
-            : false;
-    }).length;
+    const promotionIngredients = ingredientGroups.flatMap(group => group.ingredients);
+    const promotionNames = new Map(promotionIngredients.map(ingredient => [ingredient.productId, ingredient.productName]));
+    const promotionCounts = countDealIngredients(promotionIngredients, new Set(dealProductIds), promotionNames);
+    const promotedIngredients = promotionCounts.matchedGroups;
 
     const matchPercentage = ingredientGroups.length > 0
         ? Math.round((ownedIngredients / ingredientGroups.length) * 100)
@@ -164,7 +162,7 @@ export default function RecipeDetailsScreen() {
                         <View className="flex-row items-center gap-2">
                             <Tag size={18} color="#fb923c" />
                             <Text className="text-sm font-medium text-orange-400">
-                                {promotedIngredients} w promocji
+                                W promocji: {promotedIngredients} z {promotionCounts.requiredGroups} składników
                             </Text>
                         </View>
                     )}

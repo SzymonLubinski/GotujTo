@@ -9,7 +9,7 @@ const matchCode = ts.transpileModule(matchSource, {compilerOptions: {module: ts.
 const productMatch = {};
 new Function("exports", matchCode)(productMatch);
 
-function loadAction(fetchMock, usePaidKey = false, filterOffers = offers => ({offers, counts: {excluded: 0, missingRegularPrice: 0, duplicates: 0}}), normalizeOffers = offers => offers) {
+function loadAction(fetchMock, usePaidKey = false, filterOffers = offers => ({offers, counts: {excluded: 0, duplicates: 0}}), normalizeOffers = offers => offers, batchPageCount = 1, batchFactory) {
   const source = fs.readFileSync(path.join(__dirname, "../../../packages/convex/leafletAnalyze.ts"), "utf8");
   const code = ts.transpileModule(source, {compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true}}).outputText;
   const identity = value => value;
@@ -26,6 +26,7 @@ function loadAction(fetchMock, usePaidKey = false, filterOffers = offers => ({of
     "./lib/leafletProductMatch": productMatch,
     "./lib/leafletOfferFilter": {filterLeafletOffers: filterOffers},
     "./lib/leafletNormalization": {normalizeLeafletOffers: normalizeOffers},
+    "./lib/leafletPdf": {makeLeafletPdfBatch: batchFactory ?? (async (bytes, startPage) => ({data: bytes, pageCount: batchPageCount, startPage, endPage: Math.min(startPage + 10, batchPageCount)}))},
     "./lib/leafletLimits": {MAX_LEAFLET_BYTES: 45 * 1024 * 1024},
     "./products-catalog.json": [{_id: "product", name: "produkt"}],
   };
@@ -74,8 +75,7 @@ function mockFetch(openAiResponse, requests) {
 function compactResult(pageCount, offers = []) {
   return {pageCount, leafletStartsAt: null, leafletEndsAt: null, offers: offers.map(offer => ({
     p: offer.page, n: offer.productName, m: offer.matchedProductName ?? null,
-    d: offer.dealPrice ?? null, r: offer.regularPrice ?? null, pct: offer.discountPercent ?? null, db: offer.dealPriceBasis ?? null,
-    rb: offer.regularPriceBasis ?? null, c: offer.promotionDescription ?? null, u: offer.unit ?? null,
+    c: offer.promotionDescription ?? null, u: offer.unit ?? null,
     s: offer.startsAt ?? null, e: offer.endsAt ?? null, h: offer.hasOwnDate ?? false,
   }))};
 }
@@ -176,16 +176,16 @@ test("diagnostyka odróżnia liczbę ofert modelu od wyników po filtrowaniu", a
   const handler = loadAction(async (url, options) => {
     if (url.includes(":generateContent")) {
       const request = JSON.parse(options.body);
-      assert.match(request.contents[0].parts[0].text, /Przejrzyj kolejno wszystkie strony pliku/);
+      assert.match(request.contents[0].parts[0].text, /Przejrzyj kolejno wszystkie strony tego fragmentu/);
       return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text: JSON.stringify(compactResult(6, [{page: 1, productName: "Mleko"}, {page: 4, productName: "Ser"}, {page: 4, productName: "Jogurt"}]))}]}}]});
     }
     return fallbackFetch(url, options);
-  }, false, offers => ({offers: offers.slice(0, 2), counts: {excluded: 1, missingRegularPrice: 0, duplicates: 0}}));
+  }, false, offers => ({offers: offers.slice(0, 2), counts: {excluded: 1, duplicates: 0}}), undefined, 6);
   const ctx = makeContext();
   await runJob(handler, ctx);
   const result = JSON.parse(ctx.updates.at(-1).resultJson);
   const trace = result.diagnostics.trace.join("\\n");
-  assert.match(trace, /3 ofert przed filtrowaniem; liczba stron według AI: 6; strony z ofertami: 2/);
+  assert.match(trace, /3 ofert przed filtrowaniem; liczba stron PDF: 6; strony z ofertami: 2/);
   assert.match(trace, /Po filtrowaniu: 2 ofert;.*wykluczone produkty: 1/);
   assert.equal(result.offers.length, 2);
 });
@@ -195,9 +195,16 @@ test("dopasowuje nazwę zwróconą przez AI do istniejącego identyfikatora prod
   const handler = loadAction(async (url, options) => {
     if (url.includes(":generateContent")) {
       const request = JSON.parse(options.body);
+      const prompt = request.contents[0].parts[0].text;
+      assert.match(prompt, /każdą pasującą ofertę oznaczoną jako promocyjna/i);
+      assert.match(prompt, /Super cena/);
+      assert.match(prompt, /kartą lojalnościową lub aplikacją/);
+      assert.match(prompt, /system przypisze jej zakres całej gazetki/);
       const itemSchema = request.generationConfig.responseJsonSchema.properties.offers.items;
       assert.ok(itemSchema.required.includes("m"));
-      assert.ok(itemSchema.required.includes("pct"));
+      assert.ok(!itemSchema.required.includes("pct"));
+      assert.ok(!("d" in itemSchema.properties));
+      assert.ok(!("r" in itemSchema.properties));
       assert.ok(!itemSchema.required.includes("matchedProductId"));
       return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text: JSON.stringify(compactResult(1, [{page: 1, productName: "Produkt z gazetki", matchedProductName: "produkt", dealPrice: 4.5, regularPrice: 6, dealPriceBasis: "100g", regularPriceBasis: "kg", promotionDescription: "Z kartą", unit: "100 g", startsAt: "2026-12-10", endsAt: "2026-12-12", hasOwnDate: true}]))}]}}]});
     }
@@ -211,10 +218,8 @@ test("dopasowuje nazwę zwróconą przez AI do istniejącego identyfikatora prod
   const result = JSON.parse(ctx.updates.at(-1).resultJson);
   assert.equal(result.offers[0].matchedProductId, "product");
   assert.equal(result.offers[0].matchedProductName, "produkt");
-  assert.equal(result.offers[0].dealPrice, 4.5);
-  assert.equal(result.offers[0].regularPrice, 6);
-  assert.equal(result.offers[0].dealPriceBasis, "100g");
-  assert.equal(result.offers[0].regularPriceBasis, "kg");
+  assert.equal("dealPrice" in result.offers[0], false);
+  assert.equal("regularPrice" in result.offers[0], false);
   assert.equal(result.offers[0].promotionDescription, "Z kartą");
   assert.equal(result.offers[0].unit, "100 g");
   assert.equal(result.offers[0].startsAt, "2026-12-10");
@@ -222,7 +227,7 @@ test("dopasowuje nazwę zwróconą przez AI do istniejącego identyfikatora prod
   assert.equal(result.offers[0].hasOwnDate, true);
 });
 
-test("promocja procentowa bez ceny regularnej przechodzi pełne przetwarzanie", async () => {
+test("Super cena bez ceny i procentu przechodzi pełne przetwarzanie", async () => {
   const normalizerSource = fs.readFileSync(path.join(__dirname, "../../../packages/convex/lib/leafletNormalization.ts"), "utf8");
   const normalizerCode = ts.transpileModule(normalizerSource, {compilerOptions: {module: ts.ModuleKind.CommonJS}}).outputText;
   const normalizer = {};
@@ -237,8 +242,7 @@ test("promocja procentowa bez ceny regularnej przechodzi pełne przetwarzanie", 
   const fallbackFetch = mockFetch({}, []);
   const handler = loadAction(async (url, options) => {
     if (url.includes(":generateContent")) {
-      const body = compactResult(1, [{page: 1, productName: "Banany", dealPrice: 2.99,
-        regularPrice: null, discountPercent: 57, dealPriceBasis: "kg", promotionDescription: "Tylko z aplikacją, 57% taniej"}]);
+      const body = compactResult(1, [{page: 1, productName: "Banany", promotionDescription: "Super cena, tylko z aplikacją"}]);
       return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text: JSON.stringify(body)}]}}]});
     }
     return fallbackFetch(url, options);
@@ -248,10 +252,95 @@ test("promocja procentowa bez ceny regularnej przechodzi pełne przetwarzanie", 
   assert.equal(ctx.updates.at(-1).status, "complete");
   const result = JSON.parse(ctx.updates.at(-1).resultJson);
   assert.equal(result.offers.length, 1);
-  assert.equal(result.offers[0].dealPrice, 2.99);
-  assert.equal(result.offers[0].regularPrice, 6.95);
-  assert.match(result.offers[0].promotionDescription, /Tylko z aplikacją/);
-  assert.match(result.offers[0].warnings.join(" "), /przybliżone/);
+  assert.equal("dealPrice" in result.offers[0], false);
+  assert.equal("regularPrice" in result.offers[0], false);
+  assert.match(result.offers[0].promotionDescription, /Super cena/);
+});
+
+test("analizuje cały PDF partiami, ponawia tylko nieudaną partię i zachowuje daty gazetki", async () => {
+  const normalizerSource = fs.readFileSync(path.join(__dirname, "../../../packages/convex/lib/leafletNormalization.ts"), "utf8");
+  const normalizer = {};
+  new Function("exports", ts.transpileModule(normalizerSource, {compilerOptions: {module: ts.ModuleKind.CommonJS}}).outputText)(normalizer);
+  const requests = [];
+  const fallbackFetch = mockFetch({}, []);
+  const handler = loadAction(async (url, options) => {
+    if (!url.includes(":generateContent")) return fallbackFetch(url, options);
+    const prompt = JSON.parse(options.body).contents[0].parts[0].text;
+    const match = prompt.match(/oryginalne strony (\d+)–(\d+) z 23/);
+    assert.ok(match);
+    const first = Number(match[1]);
+    requests.push(first);
+    if (first === 11 && requests.filter(n => n === 11).length === 1) return new Response(null, {status: 503});
+    const end = Number(match[2]);
+    const response = compactResult(999, [
+      {page: 1, productName: "Produkt " + first, startsAt: null, endsAt: null},
+      {page: end - first + 1, productName: "Produkt " + end, startsAt: null, endsAt: null},
+    ]);
+    if (first === 1) { response.leafletStartsAt = "2026-12-10"; response.leafletEndsAt = "2026-12-16"; }
+    return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text: JSON.stringify(response)}]}}]});
+  }, false, undefined, normalizer.normalizeLeafletOffers, 23);
+  const ctx = makeContext();
+  let deletes = 0;
+  ctx.storage.delete = async () => { deletes++; };
+  await runJob(handler, ctx);
+  assert.equal(ctx.updates.at(-1).status, "complete");
+  const result = JSON.parse(ctx.updates.at(-1).resultJson);
+  assert.deepEqual(requests, [1, 11, 11, 21]);
+  assert.deepEqual(result.offers.map(offer => offer.page), [1, 10, 11, 20, 21, 23]);
+  assert.equal(result.source.pageCount, 23);
+  assert.ok(result.offers.every(offer => offer.startsAt === "2026-12-10" && offer.endsAt === "2026-12-16"));
+  assert.equal(deletes, 1);
+  assert.equal(ctx.updates.at(-1).analysisStateJson, "");
+});
+
+test("przesyła do Gemini wszystkie partie z prawdziwego wielostronicowego PDF", async () => {
+  const {createRequire} = require("node:module");
+  const convexRequire = createRequire(path.join(__dirname, "../../../packages/convex/package.json"));
+  const {PDFDocument} = convexRequire("pdf-lib");
+  const helperSource = fs.readFileSync(path.join(__dirname, "../../../packages/convex/lib/leafletPdf.ts"), "utf8");
+  const helper = {};
+  new Function("require", "exports", ts.transpileModule(helperSource, {compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022}}).outputText)(convexRequire, helper);
+  const pdf = await PDFDocument.create();
+  for (let i = 0; i < 12; i++) pdf.addPage([100 + i, 200]);
+  const bytes = await pdf.save();
+  const widths = [];
+  const fallbackFetch = mockFetch({}, []);
+  const handler = loadAction(async (url, options = {}) => {
+    if (url === "https://upload.googleapis.com/file") {
+      const fragment = await PDFDocument.load(await options.body.arrayBuffer());
+      widths.push(fragment.getPages().map(page => page.getWidth()));
+    }
+    if (url.includes(":generateContent")) {
+      const text = JSON.stringify(compactResult(widths.at(-1).length));
+      return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text}]}}]});
+    }
+    return fallbackFetch(url, options);
+  }, false, undefined, undefined, undefined, helper.makeLeafletPdfBatch);
+  const ctx = makeContext();
+  ctx.storage.get = async () => new Blob([bytes], {type: "application/pdf"});
+  await runJob(handler, ctx);
+  assert.equal(ctx.updates.at(-1).status, "complete");
+  assert.deepEqual(widths, [Array.from({length: 10}, (_, i) => 100 + i), [110, 111]]);
+  assert.equal(JSON.parse(ctx.updates.at(-1).resultJson).source.pageCount, 12);
+});
+
+test("błąd wszystkich modeli w kolejnej partii nie jest zgłaszany jako pełny wynik", async () => {
+  const starts = [];
+  const fallbackFetch = mockFetch({}, []);
+  const handler = loadAction(async (url, options = {}) => {
+    if (!url.includes(":generateContent")) return fallbackFetch(url, options);
+    const prompt = JSON.parse(options.body).contents[0].parts[0].text;
+    const start = Number(prompt.match(/oryginalne strony (\d+)–/)[1]);
+    starts.push(start);
+    if (start > 1) return new Response(null, {status: 503});
+    return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text: JSON.stringify(compactResult(10, [{page: 1, productName: "Mleko"}]))}]}}]});
+  }, true, undefined, undefined, 12);
+  const ctx = makeContext();
+  await runJob(handler, ctx);
+  assert.deepEqual(starts, [1, 11, 11, 11, 11]);
+  assert.equal(ctx.updates.at(-1).status, "failed");
+  assert.equal(ctx.updates.at(-1).resultJson, undefined);
+  assert.match(ctx.updates.at(-1).error, /Płatny model Gemini nie zakończył analizy/);
 });
 
 test("niepełny wynik Gemini uruchamia następny model", async () => {
@@ -298,7 +387,7 @@ test("analiza przyjmuje gazetkę 40 MiB, a odrzuca plik powyżej 45 MiB", async 
       return mockFetch({}, [])(url, options);
     });
     const ctx = makeContext();
-    ctx.storage.get = async () => ({size, slice: () => new Blob(["%PDF-"])});
+    ctx.storage.get = async () => ({size, slice: () => new Blob(["%PDF-"]), arrayBuffer: async () => new Uint8Array([37, 80, 68, 70, 45]).buffer});
     await runJob(handler, ctx);
     assert.equal(ctx.updates.at(-1).status, expected);
     if (expected === "failed") assert.match(ctx.updates.at(-1).error, /45 MiB/);

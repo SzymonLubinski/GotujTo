@@ -13,21 +13,20 @@ function load(file, imports = {}) {
 }
 const match = load("leafletProductMatch.ts");
 const {filterLeafletOffers} = load("leafletOfferFilter.ts", {"./leafletProductMatch": match});
-const offer = (productName, dealPrice = 2, regularPrice = 3) => ({productName, dealPrice, regularPrice});
+const offer = (productName, promotionDescription = null) => ({productName, promotionDescription});
 
-test("pomija powtórzenia tej samej nazwy i ceny, ale zachowuje inne ceny", () => {
+test("pomija powtórzenia, ale zachowuje oferty o różnych warunkach", () => {
   const {offers, counts} = filterLeafletOffers([
-    offer("Banany, luzem", 3.99), offer("  BANANY luzem ", 3.99), offer("Banany luzem", 4.99),
-    offer("Jabłka", null), offer("Jabłka", null),
+    offer("Banany, luzem", "z kartą"), offer("  BANANY luzem ", "z kartą"), offer("Banany luzem", "bez karty"),
+    offer("Jabłka"), offer("Jabłka"),
   ]);
-  assert.equal(offers.length, 4);
-  assert.equal(counts.duplicates, 1);
+  assert.equal(offers.length, 3);
+  assert.equal(counts.duplicates, 2);
 });
 
-test("pomija oferty bez poprawnej ceny regularnej", () => {
-  const {offers, counts} = filterLeafletOffers([offer("Masło", 3, null), offer("Jaja", 5, 0), offer("Mleko", 2, 4)]);
-  assert.deepEqual(offers.map(item => item.productName), ["Mleko"]);
-  assert.equal(counts.missingRegularPrice, 2);
+test("zachowuje oferty bez cen, w tym Super cenę", () => {
+  const {offers} = filterLeafletOffers([offer("Masło", "Super cena"), offer("Jaja"), offer("Mleko", "z aplikacją")]);
+  assert.deepEqual(offers.map(item => item.productName), ["Masło", "Jaja", "Mleko"]);
 });
 
 test("pomija wskazane produkty, także z polskimi znakami i odmianą", () => {
@@ -40,4 +39,10 @@ test("pomija wskazane produkty, także z polskimi znakami i odmianą", () => {
 test("nie usuwa zwykłych składników ani słów zawierających nazwę wykluczonego produktu", () => {
   const names = ["Masło", "Śmietana", "Mleko", "Ser żółty", "Proszek do pieczenia", "Paczka ryżu", "Papryka słodka", "Ciasto francuskie"];
   assert.deepEqual(filterLeafletOffers(names.map(name => offer(name))).offers.map(item => item.productName), names);
+});
+
+test("pomija gotowe pierogi i krokiety, ale zachowuje ciasto na pierogi", () => {
+  const {offers, counts} = filterLeafletOffers([offer("Pierogi ruskie"), offer("Krokiety z kapustą"), offer("Ciasto na pierogi")]);
+  assert.deepEqual(offers.map(item => item.productName), ["Ciasto na pierogi"]);
+  assert.equal(counts.excluded, 2);
 });

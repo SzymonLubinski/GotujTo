@@ -93,6 +93,7 @@ export default defineSchema({
         compareCatalog: v.optional(v.boolean()),
         status: v.union(v.literal("queued"), v.literal("processing"), v.literal("complete"), v.literal("failed")),
         resultJson: v.optional(v.string()),
+        analysisStateJson: v.optional(v.string()),
         error: v.optional(v.string()),
         progressJson: v.optional(v.string()),
         createdAt: v.number(),
