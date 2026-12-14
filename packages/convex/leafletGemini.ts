@@ -5,6 +5,21 @@ import {stores} from "../shared/data/stableData";
 import {requireAdmin} from "./lib/requireAdmin";
 
 const FAILED_ANALYSIS_RETENTION_MS = 24 * 60 * 60 * 1000;
+const r2FileValidator = v.object({key: v.string(), readUrl: v.string(), deleteUrl: v.string()});
+
+function validR2File(file: {key: string; readUrl: string; deleteUrl: string}) {
+  if (!/^leaflets\/[0-9a-f-]{36}\.pdf$/i.test(file.key)) return false;
+  try {
+    const read = new URL(file.readUrl), remove = new URL(file.deleteUrl);
+    return read.protocol === "https:" && remove.protocol === "https:" &&
+      read.hostname === remove.hostname && read.hostname.endsWith(".r2.cloudflarestorage.com") &&
+      read.pathname === remove.pathname && read.pathname.endsWith("/" + file.key);
+  } catch { return false; }
+}
+
+async function queueR2Cleanup(ctx: any, id: any, delayMs = 0) {
+  await ctx.scheduler.runAfter(delayMs, (internal as any).leafletAnalyze.deleteR2File, {id, attempt: 0});
+}
 
 export const createUploadUrl = mutation({
   args: {adminSecret: v.string()},
@@ -25,15 +40,57 @@ export const start = mutation({
   },
 });
 
+export const prepareR2 = mutation({
+  args: {adminSecret: v.string(), fileName: v.string(), store: v.union(...stores.map(s => v.literal(s))), r2File: r2FileValidator},
+  handler: async (ctx, {adminSecret, fileName, store, r2File}) => {
+    requireAdmin(adminSecret);
+    if (fileName.length > 200 || !fileName.toLowerCase().endsWith(".pdf") || !validR2File(r2File)) throw new Error("Nieprawidłowe dane gazetki.");
+    const id = await ctx.db.insert("leafletAnalysisJobs", {fileName, store, r2File, status: "uploading", createdAt: Date.now()});
+    await ctx.scheduler.runAfter(60 * 60 * 1000, (internal as any).leafletGemini.expireR2Upload, {id});
+    // Safety net if immediate cleanup cannot be scheduled after a completed job.
+    await ctx.scheduler.runAfter(48 * 60 * 60 * 1000, (internal as any).leafletAnalyze.deleteR2File, {id, attempt: 0});
+    return id;
+  },
+});
+
+export const activateR2 = mutation({
+  args: {adminSecret: v.string(), id: v.id("leafletAnalysisJobs")},
+  handler: async (ctx, {adminSecret, id}) => {
+    requireAdmin(adminSecret);
+    const job = await ctx.db.get(id);
+    if (!job) return false;
+    if (job.status === "queued" || job.status === "processing" || job.status === "complete") return true;
+    if (job.status !== "uploading" || !job.r2File) return false;
+    await ctx.db.patch(id, {status: "queued"});
+    await ctx.scheduler.runAfter(0, (internal as any).leafletAnalyze.analyze, {id, modelIndex: 0});
+    return true;
+  },
+});
+
+export const expireR2Upload = internalMutation({
+  args: {id: v.id("leafletAnalysisJobs")},
+  handler: async (ctx, {id}) => {
+    const job = await ctx.db.get(id);
+    if (!job || job.status !== "uploading" || !job.r2File) return;
+    await ctx.db.patch(id, {status: "failed", error: "Przesyłanie PDF nie zostało zakończone. Wybierz plik ponownie."});
+    await queueR2Cleanup(ctx, id);
+  },
+});
+
 export const get = query({
   args: {adminSecret: v.string(), id: v.id("leafletAnalysisJobs")},
   handler: async (ctx, {adminSecret, id}) => {
     requireAdmin(adminSecret);
     const job = await ctx.db.get(id);
     if (!job) return null;
-    const {analysisStateJson: _analysisStateJson, ...publicJob} = job;
+    const {analysisStateJson: _analysisStateJson, r2File: _r2File, ...publicJob} = job;
     return publicJob;
   },
+});
+
+export const getR2Key = query({
+  args: {adminSecret: v.string(), id: v.id("leafletAnalysisJobs")},
+  handler: async (ctx, {adminSecret, id}) => { requireAdmin(adminSecret); return (await ctx.db.get(id))?.r2File?.key ?? null; },
 });
 
 export const update = internalMutation({
@@ -82,10 +139,11 @@ export const cancel = mutation({
     requireAdmin(adminSecret);
     const job = await ctx.db.get(id);
     if (!job) return {status: "missing" as const};
-    if (job.status !== "queued" && job.status !== "processing") return {status: job.status};
+    if (job.status !== "uploading" && job.status !== "queued" && job.status !== "processing") return {status: job.status};
     await ctx.db.insert("leafletAnalysisCancellations", {jobId: id});
     await ctx.db.patch(id, {status: "cancelled", analysisStateJson: undefined, resumeExpiresAt: undefined});
-    if (await ctx.db.system.get("_storage", job.storageId)) await ctx.storage.delete(job.storageId);
+    if (job.storageId && await ctx.db.system.get("_storage", job.storageId)) await ctx.storage.delete(job.storageId);
+    if (job.r2File) await queueR2Cleanup(ctx, id, job.status === "uploading" ? 12 * 60 * 1000 : 0);
     return {status: "cancelled" as const};
   },
 });
@@ -107,8 +165,8 @@ export const markFailed = internalMutation({
 });
 
 export const resume = mutation({
-  args: {adminSecret: v.string(), id: v.id("leafletAnalysisJobs")},
-  handler: async (ctx, {adminSecret, id}) => {
+  args: {adminSecret: v.string(), id: v.id("leafletAnalysisJobs"), r2File: v.optional(r2FileValidator)},
+  handler: async (ctx, {adminSecret, id, r2File}) => {
     requireAdmin(adminSecret);
     const job = await ctx.db.get(id);
     if (!job) return {ok: false as const, reason: "missing" as const};
@@ -117,13 +175,15 @@ export const resume = mutation({
     if (job.status !== "failed" || !job.resumeExpiresAt || job.resumeExpiresAt <= Date.now()) {
       return {ok: false as const, reason: "expired" as const};
     }
-    if (!await ctx.db.system.get("_storage", job.storageId)) return {ok: false as const, reason: "file_missing" as const};
+    if (job.r2File) {
+      if (!r2File || r2File.key !== job.r2File.key || !validR2File(r2File)) return {ok: false as const, reason: "file_missing" as const};
+    } else if (!job.storageId || !await ctx.db.system.get("_storage", job.storageId)) return {ok: false as const, reason: "file_missing" as const};
     let analysisStateJson = job.analysisStateJson;
     if (analysisStateJson) {
       try { if (!["whole", "batched-v1"].includes(JSON.parse(analysisStateJson)?.mode)) analysisStateJson = undefined; }
       catch { analysisStateJson = undefined; }
     }
-    await ctx.db.patch(id, {status: "processing", error: undefined, resumeExpiresAt: undefined, analysisStateJson});
+    await ctx.db.patch(id, {status: "processing", error: undefined, resumeExpiresAt: undefined, analysisStateJson, ...(r2File ? {r2File} : {})});
     await ctx.scheduler.runAfter(0, (internal as any).leafletAnalyze.analyze, {id, modelIndex: 0});
     return {ok: true as const};
   },
@@ -136,8 +196,9 @@ export const discard = mutation({
     const job = await ctx.db.get(id);
     if (!job) return {ok: true as const};
     if (job.status !== "failed") return {ok: false as const};
-    if (job.resumeExpiresAt !== undefined && await ctx.db.system.get("_storage", job.storageId)) await ctx.storage.delete(job.storageId);
+    if (job.resumeExpiresAt !== undefined && job.storageId && await ctx.db.system.get("_storage", job.storageId)) await ctx.storage.delete(job.storageId);
     await ctx.db.patch(id, {resumeExpiresAt: undefined, analysisStateJson: undefined});
+    if (job.r2File) await queueR2Cleanup(ctx, id);
     return {ok: true as const};
   },
 });
@@ -148,8 +209,25 @@ export const expireRetainedAnalysis = internalMutation({
     const job = await ctx.db.get(id);
     // Older cleanup jobs cannot remove a resumed job or its newer checkpoint.
     if (!job || job.status !== "failed" || job.resumeExpiresAt !== resumeExpiresAt || resumeExpiresAt > Date.now()) return;
-    if (await ctx.db.system.get("_storage", job.storageId)) await ctx.storage.delete(job.storageId);
+    if (job.storageId && await ctx.db.system.get("_storage", job.storageId)) await ctx.storage.delete(job.storageId);
     await ctx.db.patch(id, {resumeExpiresAt: undefined, analysisStateJson: undefined});
+    if (job.r2File) await queueR2Cleanup(ctx, id);
+  },
+});
+
+export const requestR2Cleanup = internalMutation({
+  args: {id: v.id("leafletAnalysisJobs")},
+  handler: async (ctx, {id}) => {
+    const job = await ctx.db.get(id);
+    if (job?.r2File && (job.status === "complete" || job.status === "cancelled" || (job.status === "failed" && !job.resumeExpiresAt))) await queueR2Cleanup(ctx, id);
+  },
+});
+
+export const finishR2Cleanup = internalMutation({
+  args: {id: v.id("leafletAnalysisJobs"), key: v.string()},
+  handler: async (ctx, {id, key}) => {
+    const job = await ctx.db.get(id);
+    if (job?.r2File?.key === key && (job.status === "complete" || job.status === "cancelled" || (job.status === "failed" && !job.resumeExpiresAt))) await ctx.db.patch(id, {r2File: undefined});
   },
 });
 

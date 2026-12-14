@@ -141,29 +141,34 @@ export async function rememberLeafletProductAction(sourceName: string, productId
     return fetchMutation((api as any).leafletAliases.remember, {adminSecret: getAdminSecret(), sourceName, productId}) as Promise<{productName: string}>;
 }
 
-export async function createLeafletUploadAction() {
+export async function createLeafletUploadAction(fileName: string, size: number, store: string) {
     await requireAdminRequest();
-    return fetchMutation((api as any).leafletGemini.createUploadUrl, {adminSecret: getAdminSecret()}) as Promise<string>;
+    const {prepareLeafletR2} = await import("@/lib/cloud/leafletR2");
+    const {r2File, uploadUrl} = await prepareLeafletR2(fileName, size);
+    const id = await fetchMutation((api as any).leafletGemini.prepareR2, {adminSecret: getAdminSecret(), fileName, store, r2File});
+    return {id: id as string, uploadUrl};
 }
 
-export async function startLeafletAnalysisAction(storageId: Id<"_storage">, fileName: string, store: string) {
+export async function startLeafletAnalysisAction(id: string) {
     await requireAdminRequest();
-    return fetchMutation((api as any).leafletGemini.start, {adminSecret: getAdminSecret(), storageId, fileName, store}) as Promise<string>;
+    return fetchMutation((api as any).leafletGemini.activateR2, {adminSecret: getAdminSecret(), id}) as Promise<boolean>;
 }
 
 export async function getLeafletAnalysisAction(id: string) {
     await requireAdminRequest();
-    return fetchQuery((api as any).leafletGemini.get, {adminSecret: getAdminSecret(), id}) as Promise<{status: "queued" | "processing" | "complete" | "failed" | "cancelled"; resultJson?: string; error?: string; progressJson?: string; resumeExpiresAt?: number} | null>;
+    return fetchQuery((api as any).leafletGemini.get, {adminSecret: getAdminSecret(), id}) as Promise<{status: "uploading" | "queued" | "processing" | "complete" | "failed" | "cancelled"; resultJson?: string; error?: string; progressJson?: string; resumeExpiresAt?: number} | null>;
 }
 
 export async function cancelLeafletAnalysisAction(id: string) {
     await requireAdminRequest();
-    return fetchMutation((api as any).leafletGemini.cancel, {adminSecret: getAdminSecret(), id}) as Promise<{status: "queued" | "processing" | "complete" | "failed" | "cancelled" | "missing"}>;
+    return fetchMutation((api as any).leafletGemini.cancel, {adminSecret: getAdminSecret(), id}) as Promise<{status: "uploading" | "queued" | "processing" | "complete" | "failed" | "cancelled" | "missing"}>;
 }
 
 export async function resumeLeafletAnalysisAction(id: string) {
     await requireAdminRequest();
-    return fetchMutation((api as any).leafletGemini.resume, {adminSecret: getAdminSecret(), id}) as Promise<{ok: true} | {ok: false; reason: "missing" | "expired" | "file_missing"}>;
+    const key = await fetchQuery((api as any).leafletGemini.getR2Key, {adminSecret: getAdminSecret(), id}) as string | null;
+    const r2File = key ? await (await import("@/lib/cloud/leafletR2")).signLeafletR2(key) : undefined;
+    return fetchMutation((api as any).leafletGemini.resume, {adminSecret: getAdminSecret(), id, ...(r2File ? {r2File} : {})}) as Promise<{ok: true} | {ok: false; reason: "missing" | "expired" | "file_missing"}>;
 }
 
 export async function discardLeafletAnalysisAction(id: string) {

@@ -17,7 +17,7 @@ function loadAction(fetchMock, usePaidKey = false, filterOffers = offers => ({of
   const functions = {internalAction: identity, internalMutation: identity, internalQuery: identity, mutation: identity, query: identity};
   const modules = {
     "./_generated/server": functions,
-    "./_generated/api": {internal: {leafletAnalyze: {analyze: "next"}, leafletGemini: {getInternal: "job", getStatus: "status", scheduleNext: "schedule", saveBatchAndSchedule: "saveBatch", update: "update", markFailed: "failed", getCurrentProducts: "products"}, leafletIgnored: {getForNames: "ignored"}, leafletAliases: {getForNames: "aliases"}}},
+    "./_generated/api": {internal: {leafletAnalyze: {analyze: "next", deleteR2File: "deleteR2"}, leafletGemini: {getInternal: "job", getStatus: "status", scheduleNext: "schedule", saveBatchAndSchedule: "saveBatch", requestR2Cleanup: "cleanup", finishR2Cleanup: "cleaned", update: "update", markFailed: "failed", getCurrentProducts: "products"}, leafletIgnored: {getForNames: "ignored"}, leafletAliases: {getForNames: "aliases"}}},
     "convex/values": {v},
     "../shared/data/stableData": {stores: ["sklep"]},
     "./lib/requireAdmin": {requireAdmin() {}},
@@ -35,19 +35,22 @@ function loadAction(fetchMock, usePaidKey = false, filterOffers = offers => ({of
     if (!(name in modules)) throw new Error("Unexpected import: " + name);
     return modules[name];
   }, exports, fetchMock, {env: {GEMINI_API_KEY: "free-test", ...(usePaidKey ? {GEMINI_PAID_API_KEY: "paid-test"} : {})}});
-  return exports.analyze.handler;
+  return Object.assign(exports.analyze.handler, {deleteR2File: exports.deleteR2File.handler});
 }
 
 function makeContext() {
   const updates = [];
   const queue = [];
+  const cleanupRequests = [];
   const job = {status: "queued", storageId: "pdf", fileName: "gazetka.pdf", store: "sklep"};
   return {
     updates,
     queue,
+    cleanupRequests,
     scheduler: {runAfter: async (_, name, args) => { assert.equal(name, "next"); queue.push(args); }},
     runQuery: async name => name === "job" ? {...job} : name === "status" ? job.status : [],
     runMutation: async (name, update) => {
+      if (name === "cleanup" || name === "cleaned") { cleanupRequests.push({name, ...update}); return true; }
       if (name === "saveBatch") {
         if (job.status !== "processing" || job.analysisStateJson !== update.expectedState) return false;
         updates.push(update); Object.assign(job, {analysisStateJson: update.analysisStateJson, progressJson: update.progressJson});
@@ -103,6 +106,54 @@ function compactResult(pageCount, offers = []) {
     s: offer.startsAt ?? null, e: offer.endsAt ?? null, h: offer.hasOwnDate ?? false,
   }))};
 }
+
+test("analiza pobiera PDF z R2 zamiast z magazynu Convex i planuje sprzątanie", async () => {
+  const fallback = mockFetch({}, []);
+  let r2Reads = 0;
+  const handler = loadAction(async (url, options = {}) => {
+    if (url === "https://example.r2.cloudflarestorage.com/leaflets/test.pdf") {
+      r2Reads++;
+      return new Response("%PDF-test", {headers: {"content-length": "9"}});
+    }
+    if (url.includes(":generateContent")) return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text: JSON.stringify(compactResult(1))}]}}]});
+    return fallback(url, options);
+  });
+  const ctx = makeContext();
+  ctx.setJob({storageId: undefined, r2File: {key: "leaflets/test.pdf", readUrl: "https://example.r2.cloudflarestorage.com/leaflets/test.pdf", deleteUrl: "https://example.r2.cloudflarestorage.com/leaflets/test.pdf"}});
+  ctx.storage.get = async () => { throw new Error("Nie wolno czytać magazynu Convex"); };
+  await runJob(handler, ctx);
+  assert.equal(ctx.getJob().status, "complete");
+  assert.equal(r2Reads, 1);
+  assert.deepEqual(ctx.cleanupRequests, [{name: "cleanup", id: "job"}]);
+});
+
+test("nieudany odczyt R2 zachowuje zadanie do ponowienia", async () => {
+  const handler = loadAction(async () => new Response(null, {status: 503}));
+  const ctx = makeContext();
+  ctx.setJob({storageId: undefined, r2File: {key: "leaflets/test.pdf", readUrl: "https://example.r2.cloudflarestorage.com/leaflets/test.pdf", deleteUrl: "https://example.r2.cloudflarestorage.com/leaflets/test.pdf"}});
+  await runJob(handler, ctx);
+  assert.equal(ctx.getJob().status, "failed");
+  assert.ok(ctx.getJob().resumeExpiresAt);
+  assert.match(ctx.getJob().error, /Nie udało się pobrać gazetki z R2/);
+  assert.deepEqual(ctx.cleanupRequests, []);
+});
+
+test("sprzątanie R2 usuwa plik zakończonego zadania i nie dotyka aktywnego", async () => {
+  let deletes = 0;
+  const handler = loadAction(async (_url, options = {}) => {
+    assert.equal(options.method, "DELETE");
+    deletes++;
+    return new Response(null, {status: 204});
+  });
+  const ctx = makeContext();
+  ctx.setJob({storageId: undefined, r2File: {key: "leaflets/test.pdf", readUrl: "https://example.r2.cloudflarestorage.com/leaflets/test.pdf", deleteUrl: "https://example.r2.cloudflarestorage.com/leaflets/test.pdf"}});
+  await handler.deleteR2File(ctx, {id: "job", attempt: 0});
+  assert.equal(deletes, 0);
+  ctx.setJob({status: "complete"});
+  await handler.deleteR2File(ctx, {id: "job", attempt: 0});
+  assert.equal(deletes, 1);
+  assert.deepEqual(ctx.cleanupRequests, [{name: "cleaned", id: "job", key: "leaflets/test.pdf"}]);
+});
 
 test("analizuje kolejne części i po ostatniej nie rozpoczyna gazetki od nowa", async () => {
   const starts = [];

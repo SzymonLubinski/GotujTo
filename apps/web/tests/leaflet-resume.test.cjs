@@ -10,7 +10,7 @@ const identity = value => value;
 const v = new Proxy({}, {get: () => () => ({})});
 const modules = {
   "./_generated/server": {internalAction: identity, internalMutation: identity, internalQuery: identity, mutation: identity, query: identity},
-  "./_generated/api": {internal: {leafletGemini: {expireRetainedAnalysis: "expire"}, leafletAnalyze: {analyze: "analyze"}}},
+  "./_generated/api": {internal: {leafletGemini: {expireRetainedAnalysis: "expire", expireR2Upload: "expireUpload"}, leafletAnalyze: {analyze: "analyze", deleteR2File: "cleanup"}}},
   "convex/values": {v},
   "../shared/data/stableData": {stores: ["Lidl"]},
   "./lib/requireAdmin": {requireAdmin: value => { if (value !== "admin") throw new Error("denied"); }},
@@ -28,7 +28,7 @@ function makeContext(initial = {}) {
   const cancellations = [];
   return {
     job, scheduled, deleted, cancellations,
-    db: {get: async () => ({...job}), insert: async (_, entry) => { cancellations.push(entry); },
+    db: {get: async () => ({...job}), insert: async (table, entry) => { if (table === "leafletAnalysisJobs") Object.assign(job, entry); else cancellations.push(entry); return "job"; },
       query: () => ({withIndex: () => ({first: async () => cancellations[0] ?? null})}),
       system: {get: async () => deleted.length ? null : {_id: "file"}}, patch: async (_, patch) => {
       for (const [key, value] of Object.entries(patch)) {
@@ -157,4 +157,48 @@ test("zatrzymanie nie usuwa wyniku już zakończonej analizy", async () => {
   assert.deepEqual(await functions.cancel.handler(ctx, {adminSecret: "admin", id: "job"}), {status: "complete"});
   assert.equal(ctx.job.resultJson, "{}");
   assert.deepEqual(ctx.deleted, []);
+});
+
+const r2Key = "leaflets/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa.pdf";
+const r2File = {key: r2Key, readUrl: `https://example.r2.cloudflarestorage.com/${r2Key}`, deleteUrl: `https://example.r2.cloudflarestorage.com/${r2Key}`};
+
+test("nowe zadanie R2 oczekuje na upload i uruchamia analizę tylko raz", async () => {
+  const ctx = makeContext();
+  const id = await functions.prepareR2.handler(ctx, {adminSecret: "admin", fileName: "gazetka.pdf", store: "Lidl", r2File});
+  assert.equal(id, "job");
+  assert.equal(ctx.job.status, "uploading");
+  assert.deepEqual(ctx.scheduled.map(entry => entry.name), ["expireUpload", "cleanup"]);
+  assert.equal(await functions.activateR2.handler(ctx, {adminSecret: "admin", id}), true);
+  assert.equal(await functions.activateR2.handler(ctx, {adminSecret: "admin", id}), true);
+  assert.equal(ctx.job.status, "queued");
+  assert.equal(ctx.scheduled.filter(entry => entry.name === "analyze").length, 1);
+});
+
+test("stan publiczny nie ujawnia adresów dostępu do pliku R2", async () => {
+  const ctx = makeContext({r2File});
+  const visible = await functions.get.handler(ctx, {adminSecret: "admin", id: "job"});
+  assert.equal(visible.r2File, undefined);
+  assert.equal(visible.analysisStateJson, undefined);
+});
+
+test("wznowienie R2 wymaga świeżych adresów dla tego samego pliku", async () => {
+  const ctx = makeContext({storageId: undefined, r2File, status: "failed", resumeExpiresAt: Date.now() + 100000});
+  assert.deepEqual(await functions.resume.handler(ctx, {adminSecret: "admin", id: "job"}), {ok: false, reason: "file_missing"});
+  assert.deepEqual(await functions.resume.handler(ctx, {adminSecret: "admin", id: "job", r2File}), {ok: true});
+  assert.equal(ctx.job.status, "processing");
+  assert.equal(ctx.scheduled[0].name, "analyze");
+});
+
+test("przerwany upload R2 kończy się błędem i planuje usunięcie pliku", async () => {
+  const ctx = makeContext({storageId: undefined, r2File, status: "uploading"});
+  await functions.expireR2Upload.handler(ctx, {id: "job"});
+  assert.equal(ctx.job.status, "failed");
+  assert.equal(ctx.scheduled[0].name, "cleanup");
+});
+
+test("zatrzymanie przesyłania planuje odroczone czyszczenie R2", async () => {
+  const ctx = makeContext({storageId: undefined, r2File, status: "uploading"});
+  assert.deepEqual(await functions.cancel.handler(ctx, {adminSecret: "admin", id: "job"}), {status: "cancelled"});
+  assert.equal(ctx.scheduled[0].name, "cleanup");
+  assert.ok(ctx.scheduled[0].delay >= 10 * 60 * 1000);
 });

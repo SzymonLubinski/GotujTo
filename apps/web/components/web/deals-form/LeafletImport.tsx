@@ -243,15 +243,28 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
             return
         }
         setBusy(true); setError(null); setResult(null); setProgress(null)
+        let preparedId: string | null = null
+        let uploadCompleted = false
         try {
-            const url = await createLeafletUploadAction()
-            const uploaded = await fetch(url, {method: "POST", headers: {"Content-Type": "application/pdf"}, body: pdf})
-            if (!uploaded.ok) throw new Error("Nie udało się przesłać pliku.")
-            const {storageId} = await uploaded.json() as {storageId: Id<"_storage">}
-            const id = await startLeafletAnalysisAction(storageId, pdf.name, store)
+            const {id, uploadUrl} = await createLeafletUploadAction(pdf.name, pdf.size, store)
+            preparedId = id
             localStorage.setItem("gotujto-leaflet-job", id)
-            setJobId(id); setJobStatus("queued")
-        } catch (err) { setError(err instanceof Error ? err.message : "Nie udało się uruchomić analizy.") }
+            setJobId(id); setJobStatus("uploading")
+            const uploaded = await fetch(uploadUrl, {method: "PUT", headers: {"Content-Type": "application/pdf"}, body: pdf})
+            if (!uploaded.ok) throw new Error("Nie udało się przesłać pliku.")
+            uploadCompleted = true
+            if (!await startLeafletAnalysisAction(id)) throw new Error("Nie udało się uruchomić analizy.")
+            setJobStatus("queued"); setPollVersion(previous => previous + 1)
+        } catch (err) {
+            if (preparedId && !uploadCompleted) {
+                try {
+                    await cancelLeafletAnalysisAction(preparedId)
+                    localStorage.removeItem("gotujto-leaflet-job")
+                    setJobId(null); setJobStatus(null)
+                } catch { setPollVersion(previous => previous + 1) }
+            } else if (preparedId) setPollVersion(previous => previous + 1)
+            setError(preparedId && !uploadCompleted ? "Nie udało się przesłać PDF do R2. Sprawdź połączenie oraz konfigurację CORS magazynu R2." : err instanceof Error ? err.message : "Nie udało się uruchomić analizy.")
+        }
         finally { setBusy(false) }
     }
 
@@ -362,8 +375,8 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
                 </label>
                 <div className="flex flex-wrap items-center gap-3">
                     <Button type="button" disabled={!pdf || busy || !!jobId || !!ignoreBusy || matchBusy} onClick={startAnalysis}>{busy ? "Przesyłanie..." : "Analizuj gazetkę"}</Button>
-                    {jobId && jobStatus !== "failed" && <p className="text-sm text-muted-foreground">{jobStatus === "processing" ? "Analiza w toku..." : "Zadanie oczekuje..."} Możesz wrócić na tym urządzeniu.</p>}
-                    {jobId && jobStatus !== "failed" && <Button type="button" variant="outline" disabled={cancelBusy} onClick={cancelAnalysis}>{cancelBusy ? "Zatrzymywanie..." : "Zatrzymaj analizę"}</Button>}
+                    {jobId && jobStatus !== "failed" && <p className="text-sm text-muted-foreground">{jobStatus === "uploading" ? "Przesyłanie PDF do R2... Nie zamykaj strony przed zakończeniem przesyłania." : (jobStatus === "processing" ? "Analiza w toku..." : "Zadanie oczekuje...") + " Możesz wrócić na tym urządzeniu."}</p>}
+                    {jobId && jobStatus !== "failed" && <Button type="button" variant="outline" disabled={cancelBusy || busy} onClick={cancelAnalysis}>{cancelBusy ? "Zatrzymywanie..." : "Zatrzymaj analizę"}</Button>}
                 </div>
                 {jobId && jobStatus !== "failed" && <p className="text-xs text-muted-foreground">Zatrzymanie usuwa nieukończoną analizę i zapisany postęp. Zapytanie już wysłane do Gemini może zostać rozliczone.</p>}
                 {jobStatus === "cancelled" && <p role="status" className="text-sm text-muted-foreground">Analiza zatrzymana. Wysłane wcześniej zapytanie do Gemini może zostać rozliczone.</p>}

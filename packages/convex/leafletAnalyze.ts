@@ -93,7 +93,20 @@ export const analyze = internalAction({
       if (invalidState || !state || !Array.isArray(state.offers) || (state.pageCount !== null && (!Number.isInteger(state.pageCount) || state.pageCount < 1))) {
         throw new PublicError("Nie można odczytać zapisanego postępu analizy. Odrzuć go i rozpocznij analizę ponownie.");
       }
-      const sourcePdf = await ctx.storage.get(job.storageId);
+      let sourcePdf: Blob | null = null;
+      if (job.r2File) {
+        pdfReady = true;
+        let response: Response;
+        try { response = await controlledFetch(job.r2File.readUrl, {}, 90000); }
+        catch (error) {
+          if (error instanceof AnalysisStopped || error instanceof AnalysisControlError) throw error;
+          throw new PublicError("Nie udało się pobrać gazetki z R2. Ponów analizę.");
+        }
+        if (!response.ok) throw new PublicError("Nie udało się pobrać gazetki z R2. Ponów analizę.");
+        const contentLength = response.headers.get("content-length");
+        if (contentLength && Number(contentLength) > MAX_BYTES) throw new PublicError("Plik PDF przekracza 45 MiB.");
+        sourcePdf = await response.blob();
+      } else if (job.storageId) sourcePdf = await ctx.storage.get(job.storageId);
       if (!sourcePdf || sourcePdf.size < 5 || sourcePdf.size > MAX_BYTES) throw new PublicError("Plik PDF jest niedostępny lub przekracza 45 MiB.");
       const signature = new TextDecoder().decode(await sourcePdf.slice(0, 5).arrayBuffer());
       if (signature !== "%PDF-") throw new PublicError("Przesłany plik nie jest plikiem PDF.");
@@ -358,7 +371,26 @@ Katalog nazw: ` + JSON.stringify(unambiguousNames);
       retained = await ctx.runMutation(internalJobs.markFailed, {id, error: message + "\n\nDiagnostyka:\n" + details.join("\n"), progressJson: progressJson(), resumable: pdfReady});
     } finally {
       for (const remote of remoteFiles) { try { await fetch(`https://generativelanguage.googleapis.com/v1beta/${remote.name}`, {method: "DELETE", headers: {"x-goog-api-key": remote.key}, signal: AbortSignal.timeout(5000)}); } catch { /* Provider also expires uploaded files. */ } }
-      if (!continuing && !retained) { try { await ctx.storage.delete(job.storageId); } catch { /* Cleanup is best effort. */ } }
+      if (!continuing && !retained) {
+        if (job.r2File) { try { await ctx.runMutation(internalJobs.requestR2Cleanup, {id}); } catch { /* Cleanup is also attempted by the job lifecycle. */ } }
+        else if (job.storageId) { try { await ctx.storage.delete(job.storageId); } catch { /* Cleanup is best effort. */ } }
+      }
+    }
+  },
+});
+
+export const deleteR2File = internalAction({
+  args: {id: v.id("leafletAnalysisJobs"), attempt: v.number()},
+  handler: async (ctx, {id, attempt}) => {
+    const job = await ctx.runQuery(internalJobs.getInternal, {id});
+    if (!job?.r2File || !(job.status === "complete" || job.status === "cancelled" || (job.status === "failed" && !job.resumeExpiresAt))) return;
+    try {
+      const response = await fetch(job.r2File.deleteUrl, {method: "DELETE", signal: AbortSignal.timeout(10000)});
+      if (!response.ok && response.status !== 404) throw new Error("cleanup failed");
+      await ctx.runMutation(internalJobs.finishR2Cleanup, {id, key: job.r2File.key});
+    } catch {
+      if (attempt < 3) await ctx.scheduler.runAfter((attempt + 1) * 60 * 1000, (internal as any).leafletAnalyze.deleteR2File, {id, attempt: attempt + 1});
+      else console.error("Nie udało się usunąć tymczasowej gazetki z R2.");
     }
   },
 });

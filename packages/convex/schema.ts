@@ -87,11 +87,12 @@ export default defineSchema({
     }).index("by_normalized_name", ["normalizedName"]),
 
     leafletAnalysisJobs: defineTable({
-        storageId: v.id("_storage"),
+        storageId: v.optional(v.id("_storage")),
+        r2File: v.optional(v.object({key: v.string(), readUrl: v.string(), deleteUrl: v.string()})),
         fileName: v.string(),
         store: v.union(...stores.map((store) => v.literal(store))),
         compareCatalog: v.optional(v.boolean()),
-        status: v.union(v.literal("queued"), v.literal("processing"), v.literal("complete"), v.literal("failed"), v.literal("cancelled")),
+        status: v.union(v.literal("uploading"), v.literal("queued"), v.literal("processing"), v.literal("complete"), v.literal("failed"), v.literal("cancelled")),
         resultJson: v.optional(v.string()),
         analysisStateJson: v.optional(v.string()),
         resumeExpiresAt: v.optional(v.number()),
