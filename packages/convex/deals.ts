@@ -5,6 +5,7 @@ import {v} from "convex/values";
 import {internal} from "./_generated/api";
 import {stores} from "../shared/data/stableData"
 import {requireAdmin} from "./lib/requireAdmin";
+import {expandPromotionRelations} from "./lib/expandPromotionRelations";
 
 
 export const createDeals = mutation({
@@ -71,7 +72,7 @@ export const getDealsByStore = query({
             ? [...new Set(args.stores)]
             : [...stores]
 
-        return (
+        const activeDeals = (
             await Promise.all(
                 selectedStores.map(store =>
                     ctx.db
@@ -81,5 +82,6 @@ export const getDealsByStore = query({
                 )
             )
         ).flat().filter(deal => deal.startsAt <= now && deal.endsAt >= now)
+        return expandPromotionRelations(ctx, activeDeals)
     }
 })

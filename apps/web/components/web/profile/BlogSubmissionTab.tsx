@@ -12,11 +12,12 @@ import {uploadImages} from "@/lib/cloud/uploadImages";
 import {uploadVideo} from "@/lib/cloud/uploadVideo";
 import {MediaUploadFields} from "@/components/web/media/MediaUploadFields";
 import {Button} from "@/components/ui/button";
-import {Card, CardContent, CardDescription, CardHeader, CardTitle} from "@/components/ui/card";
+import {Card, CardContent} from "@/components/ui/card";
 import {Input} from "@/components/ui/input";
 import {Label} from "@/components/ui/label";
 import {Textarea} from "@/components/ui/textarea";
 import {deleteBlogSubmissionAction} from "@/app/actions";
+import {ProfileSectionHeading} from "@/components/web/profile/ProfileSectionHeading";
 
 type BlogType = "tip" | "article" | "joke";
 
@@ -105,12 +106,9 @@ export function BlogSubmissionTab() {
     }
 
     return <section className="space-y-7">
-        {showForm ? <Card className="border border-white/10 bg-zinc-950/90 text-white">
-            <CardHeader>
-                <div className="flex size-11 items-center justify-center rounded-full bg-lime-400/15 text-lime-300"><BookOpenText className="size-5" /></div>
-                <CardTitle>Dodaj wpis blogowy</CardTitle>
-                <CardDescription className="text-zinc-400">Wpis trafi najpierw do weryfikacji administratora. Nie bedzie widoczny publicznie przed zatwierdzeniem.</CardDescription>
-            </CardHeader>
+        {showForm ? <div>
+            <ProfileSectionHeading icon={BookOpenText} title="Dodaj post" />
+            <Card className="mt-5 rounded-2xl border border-white/10 bg-zinc-950/90 text-white ring-0">
             <CardContent>
                 <form className="space-y-5" onSubmit={handleSubmit}>
                     <div className="space-y-2">
@@ -143,7 +141,8 @@ export function BlogSubmissionTab() {
                     </Button>
                 </form>
             </CardContent>
-        </Card> : <Card className="border border-lime-400/30 bg-lime-400/10 text-white"><CardContent className="space-y-4 py-5"><p className="font-semibold text-lime-100">Wpis zostal wyslany do weryfikacji.</p><Button type="button" className="bg-lime-400 text-black hover:bg-lime-300" onClick={() => setShowForm(true)}><Plus className="size-4" />Dodaj kolejny wpis</Button></CardContent></Card>}
+            </Card>
+        </div> : <Card className="border border-lime-400/30 bg-lime-400/10 text-white"><CardContent className="space-y-4 py-5"><p className="font-semibold text-lime-100">Wpis zostal wyslany do weryfikacji.</p><Button type="button" className="bg-lime-400 text-black hover:bg-lime-300" onClick={() => setShowForm(true)}><Plus className="size-4" />Dodaj kolejny wpis</Button></CardContent></Card>}
 
         {error && <p role="alert" className="rounded-xl border border-red-400/30 bg-red-950/30 px-3 py-2 text-sm text-red-200">{error}</p>}
 

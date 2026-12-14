@@ -67,6 +67,12 @@ export default defineSchema({
     }).index('by_store', ['store'])
         .index('by_store_endsAt', ['store', 'endsAt']),
 
+    promotionProductRelations: defineTable({
+        sourceProductId: v.id("products"),
+        targetProductId: v.id("products"),
+    }).index("by_source", ["sourceProductId"])
+        .index("by_source_target", ["sourceProductId", "targetProductId"]),
+
     leafletProductCatalogs: defineTable({
         name: v.string(),
         products: v.array(v.object({productId: v.id("products"), name: v.string()})),
@@ -360,14 +366,6 @@ export default defineSchema({
     })
         .index("by_author_createdAt", ["authorId", "createdAt"])
         .index("by_status_createdAt", ["status", "createdAt"]),
-
-    social: defineTable({
-        title: v.string(),
-        description: v.string(),
-        instagramUrl: v.string(),
-        facebookUrl: v.string(),
-        active: v.boolean(),
-    }),
 
     blog: defineTable({
         title: v.string(),

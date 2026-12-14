@@ -15,11 +15,14 @@ export function normalizeLeafletOffers<T extends Offer>(offers: T[], startsAt: u
   const hasValidRange = validDate(startsAt) && validDate(endsAt) && startsAt <= endsAt;
   return offers.map(offer => {
     const useLeafletDates = hasValidRange && offer.hasOwnDate === false && !offer.startsAt && !offer.endsAt;
+    const useLeafletEnd = !offer.endsAt && validDate(offer.startsAt) && validDate(endsAt) && offer.startsAt <= endsAt;
     return {
       ...offer,
       startsAt: useLeafletDates ? startsAt : offer.startsAt,
-      endsAt: useLeafletDates ? endsAt : offer.endsAt,
-      warnings: [...(Array.isArray(offer.warnings) ? offer.warnings : []), ...(useLeafletDates ? ["Daty przejęto z pierwszej strony gazetki – sprawdź ich poprawność."] : [])],
+      endsAt: useLeafletDates || useLeafletEnd ? endsAt : offer.endsAt,
+      warnings: [...(Array.isArray(offer.warnings) ? offer.warnings : []),
+        ...(useLeafletDates ? ["Daty przejęto z pierwszej strony gazetki – sprawdź ich poprawność."] : []),
+        ...(useLeafletEnd ? ["Datę końca przejęto z pierwszej strony gazetki – sprawdź jej poprawność."] : [])],
     };
   });
 }

@@ -237,7 +237,13 @@ export function AuthForm({mode, initialError}: AuthFormProps) {
                 <span className="h-px flex-1 bg-white/10" />
             </div>
 
-            <Button className="h-11 w-full rounded-full border-white/20 bg-white text-black hover:bg-zinc-200" disabled={isPending} onClick={handleGoogleSignIn} type="button" variant="outline">
+            <Button className="h-11 w-full gap-3 rounded-full border-zinc-300 bg-white font-medium text-zinc-900 hover:bg-zinc-100 hover:text-zinc-900 dark:border-zinc-300 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-100 dark:hover:text-zinc-900" disabled={isPending} onClick={handleGoogleSignIn} type="button" variant="outline">
+                <svg aria-hidden="true" className="size-5" viewBox="0 0 48 48">
+                    <path fill="#4285F4" d="M43.6 24.5c0-1.4-.1-2.8-.4-4.1H24v7.8h11c-.5 2.5-1.9 4.7-4.1 6.1v5.1h6.6c3.9-3.6 6.1-8.8 6.1-14.9Z" />
+                    <path fill="#34A853" d="M24 44c5.5 0 10.1-1.8 13.5-4.9l-6.6-5.1c-1.8 1.2-4.1 1.9-6.9 1.9-5.3 0-9.9-3.6-11.5-8.5H5.7v5.3C9.1 39.4 16 44 24 44Z" />
+                    <path fill="#FBBC05" d="M12.5 27.4a12 12 0 0 1 0-7.7v-5.3H5.7a20 20 0 0 0 0 18.3l6.8-5.3Z" />
+                    <path fill="#EA4335" d="M24 12.1c3 0 5.7 1 7.8 3l5.8-5.8A19.4 19.4 0 0 0 24 4 20 20 0 0 0 5.7 14.4l6.8 5.3c1.6-4.9 6.2-7.6 11.5-7.6Z" />
+                </svg>
                 Kontynuuj przez Google
             </Button>
 

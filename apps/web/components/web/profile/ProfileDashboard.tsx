@@ -38,6 +38,7 @@ import {authClient} from "@/lib/auth-client";
 import {uploadAvatar} from "@/lib/cloud/uploadAvatar";
 import RecipeEditor from "@/components/web/recipe-form/RecipeEditor";
 import {BlogSubmissionTab} from "@/components/web/profile/BlogSubmissionTab";
+import {ProfileSectionHeading as SectionHeading} from "@/components/web/profile/ProfileSectionHeading";
 import {deleteRecipeSubmissionAction} from "@/app/actions";
 
 type ProfileTab = "settings" | "favorites" | "fridge" | "submissions" | "blog";
@@ -604,8 +605,7 @@ function RecipeSubmissionTab() {
     return (
         <section className="space-y-7">
             {reachedPendingSubmissionLimit ? <Card className="border border-amber-300/30 bg-amber-300/10 text-white"><CardContent className="space-y-2 py-5"><p className="font-semibold text-amber-100">Masz juz 10 przepisow oczekujacych na weryfikacje.</p><p className="text-sm leading-6 text-amber-100/80">Poczekaj na decyzje administratora lub usun jedno z oczekujacych zgloszen, aby dodac nastepne.</p></CardContent></Card> : showForm ? <div>
-                <SectionHeading icon={ChefHat} title="Dodaj przepis" description="Po wyslaniu przepis trafia do kolejki administratora. Nie bedzie widoczny publicznie przed zatwierdzeniem." />
-                <p className="mt-3 text-sm leading-6 text-zinc-400">Dodaj zdjecia, pelne miary skladnikow oraz kolejne kroki. Film nie jest wymagany przy zgloszeniu.</p>
+                <SectionHeading icon={ChefHat} title="Dodaj przepis" description="Zachęcamy do dodania jak największej liczby zamienników dla każdego składnika, aby Twój przepis dotarł do jak największej liczby odbiorców." />
                 <div className="mt-5 overflow-hidden rounded-2xl border border-white/10 bg-zinc-950/90 text-white">
                     <RecipeEditor mode="submission" embedded onSubmissionCreated={() => setShowForm(false)} />
                 </div>
@@ -625,16 +625,12 @@ function RecipeSubmissionTab() {
     );
 }
 
-function SectionHeading({icon: Icon, title, description}: {icon: typeof Settings2; title: string; description: string}) {
-    return <div><div className="flex items-center gap-2 text-lime-300"><Icon className="size-4" /><span className="text-sm font-medium">Profil</span></div><h2 className="mt-2 text-2xl font-bold">{title}</h2><p className="mt-2 text-sm leading-6 text-zinc-400">{description}</p></div>;
-}
-
 function EmptyState({icon: Icon, title, description, action}: {icon: typeof Heart; title: string; description: string; action?: {href: string; label: string}}) {
     return <div className="rounded-2xl border border-dashed border-white/15 bg-zinc-950/70 px-5 py-10 text-center"><Icon className="mx-auto size-6 text-lime-300" /><h3 className="mt-3 font-semibold text-white">{title}</h3><p className="mx-auto mt-2 max-w-xs text-sm leading-6 text-zinc-400">{description}</p>{action && <Button asChild className="mt-5 bg-lime-400 text-black hover:bg-lime-300"><Link href={action.href}>{action.label}</Link></Button>}</div>;
 }
 
 function NotificationPreference({label, description, checked, disabled, onCheckedChange}: {label: string; description: string; checked: boolean; disabled: boolean; onCheckedChange: (checked: boolean) => void}) {
-    return <div className="flex items-start justify-between gap-4 rounded-xl border border-white/10 bg-black/25 p-4"><div><p className="font-medium text-white">{label}</p><p className="mt-1 text-sm leading-5 text-zinc-400">{description}</p></div><button type="button" role="switch" aria-label={label} aria-checked={checked} disabled={disabled} onClick={() => onCheckedChange(!checked)} className={checked ? "relative mt-0.5 h-7 w-12 shrink-0 rounded-full bg-lime-400 transition-colors disabled:opacity-50" : "relative mt-0.5 h-7 w-12 shrink-0 rounded-full bg-zinc-700 transition-colors disabled:opacity-50"}><span className={checked ? "absolute top-1 size-5 rounded-full bg-white transition-transform translate-x-6" : "absolute top-1 size-5 rounded-full bg-white transition-transform translate-x-1"} /></button></div>;
+    return <div className="flex items-start justify-between gap-4 rounded-xl border border-white/10 bg-black/25 p-4"><div><p className="font-medium text-white">{label}</p><p className="mt-1 text-sm leading-5 text-zinc-400">{description}</p></div><button type="button" role="switch" aria-label={label} aria-checked={checked} disabled={disabled} onClick={() => onCheckedChange(!checked)} className={checked ? "relative mt-0.5 h-7 w-12 shrink-0 rounded-full bg-lime-400 transition-colors disabled:opacity-50" : "relative mt-0.5 h-7 w-12 shrink-0 rounded-full bg-zinc-700 transition-colors disabled:opacity-50"}><span className={checked ? "absolute left-1 top-1 size-5 translate-x-5 rounded-full bg-white transition-transform" : "absolute left-1 top-1 size-5 rounded-full bg-white transition-transform"} /></button></div>;
 }
 
 function LoadingCard() {

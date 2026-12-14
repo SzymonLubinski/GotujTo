@@ -6,7 +6,6 @@ import {type Id} from "@gotujto/convex/_generated/dataModel";
 import {type ShortsFeedItem} from "@gotujto/shared/types/result-type";
 import ShortItem from "@/components/Shorts/ShortItem";
 import BlogShortItem from "@/components/Shorts/BlogShortItem";
-import SocialShortItem from "@/components/Shorts/SocialShortItem";
 
 const PREFETCH_DISTANCE = 2;
 const viewabilityConfig = {itemVisiblePercentThreshold: 80};
@@ -28,7 +27,6 @@ export default function RecipeShorts({items, onApproachingEnd, productIds, topIn
         if (isAuthenticated && blockedUsers === undefined) return [];
         const blocked = new Set(blockedUsers ?? []);
         return items.filter(item => {
-            if (item.type === "social") return true;
             const authorId = item.type === "recipe" ? item.data.recipe.authorUserId : item.data.authorUserId;
             return !authorId || !blocked.has(authorId);
         });
@@ -109,16 +107,6 @@ export default function RecipeShorts({items, onApproachingEnd, productIds, topIn
             data={visibleItems}
             keyExtractor={item => item.id}
             renderItem={({item, index}) => {
-                if (item.type === "social") {
-                    return (
-                        <SocialShortItem
-                            item={item}
-                            width={width}
-                            height={height}
-                        />
-                    );
-                }
-
                 if (item.type === "blog") {
                     return (
                         <BlogShortItem

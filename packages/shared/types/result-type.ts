@@ -16,11 +16,6 @@ type StandardItem =
         typeof api.recipes.getRecipesPaginated
     >["page"][number];
 
-type SocialItem =
-    FunctionReturnType<
-        typeof api.social.getSocialContent
-    >[number];
-
 type BlogShortItem =
     FunctionReturnType<
         typeof api.blog.getBlogShortsPaginated
@@ -53,15 +48,6 @@ export type RecipeShortsFeedItem = {
     data: ShortItemData;
 };
 
-export type SocialShortsFeedItem = {
-    type: "social";
-    id: string;
-    title: SocialItem["title"];
-    description: SocialItem["description"];
-    instagramUrl: SocialItem["instagramUrl"];
-    facebookUrl: SocialItem["facebookUrl"];
-};
-
 export type BlogShortsFeedItem = {
     type: "blog";
     id: string;
@@ -70,5 +56,4 @@ export type BlogShortsFeedItem = {
 
 export type ShortsFeedItem =
     | RecipeShortsFeedItem
-    | SocialShortsFeedItem
     | BlogShortsFeedItem;

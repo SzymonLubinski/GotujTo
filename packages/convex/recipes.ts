@@ -14,6 +14,7 @@ import {customaryUnits, dietTypes, mealTypes, metricUnits, occasions, stores} fr
 import {requireAdmin} from "./lib/requireAdmin";
 import {internal} from "./_generated/api";
 import {countDealIngredients, isBasicSeasoning} from "./lib/dealIngredientCounts";
+import {expandPromotionRelations} from "./lib/expandPromotionRelations";
 
 const DEFAULT_DEALS_LIMIT = 30;
 const MAX_DEALS_LIMIT = 30;
@@ -910,7 +911,8 @@ export const getRecipesByDeals = query({
             )
         ).flat();
 
-        const productIds = [...new Set(deals.map(deal => deal.productId))];
+        const applicableDeals = await expandPromotionRelations(ctx, deals);
+        const productIds = [...new Set(applicableDeals.map(deal => deal.productId))];
         const products = await Promise.all(productIds.map(id => ctx.db.get(id)));
         const names = new Map(products.flatMap(product => product ? [[product._id, product.name] as const] : []));
         const promotedIds = productIds.filter(id => !isBasicSeasoning(names.get(id)));
@@ -933,7 +935,7 @@ export const getRecipesByDeals = query({
                 const counts = countDealIngredients(candidate.ingredients, candidate.matchedProductIds, names);
                 if (!counts.matchedGroups) continue;
                 const match = getFunc2(counts.eligibleIngredients, counts.matchedIds);
-                const dealStores = [...new Set(deals.filter(deal => counts.matchedIds.has(deal.productId)).map(deal => deal.store))];
+                const dealStores = [...new Set(applicableDeals.filter(deal => counts.matchedIds.has(deal.productId)).map(deal => deal.store))];
                 evaluatedCandidates.push({candidate, match, matchedIds: counts.matchedIds, dealStores});
                 if (evaluatedCandidates.length >= resultLimit) break;
             }

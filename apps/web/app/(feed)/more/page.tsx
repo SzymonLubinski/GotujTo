@@ -9,10 +9,6 @@ const LINKS = {
 };
 
 export default function MorePage() {
-    const appVersion =
-        process.env.NEXT_PUBLIC_APP_VERSION ??
-        "1.0.0";
-
     return (
         <>
             <div aria-hidden className="feed-desktop-background" />
@@ -114,8 +110,13 @@ export default function MorePage() {
                         href={LINKS.instagram}
                         target="_blank"
                         rel="noreferrer"
-                        className="flex h-14 items-center justify-center rounded-2xl bg-orange-500 font-semibold transition-colors hover:bg-orange-400"
+                        className="flex h-14 items-center justify-center gap-2 rounded-2xl bg-orange-500 font-semibold transition-colors hover:bg-orange-400"
                     >
+                        <svg aria-hidden="true" focusable="false" className="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                            <rect x="3" y="3" width="18" height="18" rx="5" />
+                            <circle cx="12" cy="12" r="4" />
+                            <circle cx="17.5" cy="6.5" r="1" fill="currentColor" stroke="none" />
+                        </svg>
                         Instagram
                     </a>
 
@@ -123,40 +124,15 @@ export default function MorePage() {
                         href={LINKS.facebook}
                         target="_blank"
                         rel="noreferrer"
-                        className="flex h-14 items-center justify-center rounded-2xl bg-blue-600 font-semibold transition-colors hover:bg-blue-500"
+                        className="flex h-14 items-center justify-center gap-2 rounded-2xl bg-blue-600 font-semibold transition-colors hover:bg-blue-500"
                     >
+                        <svg aria-hidden="true" focusable="false" className="size-5" viewBox="0 0 24 24" fill="currentColor">
+                            <path d="M13.5 21v-8h2.7l.4-3h-3.1V8.1c0-.9.3-1.6 1.6-1.6H17V3.8c-.3 0-1.4-.1-2.6-.1-2.6 0-4.4 1.6-4.4 4.5V10H7v3h3v8h3.5Z" />
+                        </svg>
                         Facebook
                     </a>
                 </section>
 
-                <SectionTitle>
-                    Ustawienia
-                </SectionTitle>
-
-                <section className="rounded-2xl border border-white/10 bg-white/5 p-5">
-                    <h2 className="font-medium">
-                        Ustawienia aplikacji
-                    </h2>
-
-                    <p className="mt-2 text-sm text-neutral-500">
-                        Więcej ustawień pojawi się
-                        wkrótce.
-                    </p>
-                </section>
-
-                <SectionTitle>
-                    Wersja aplikacji
-                </SectionTitle>
-
-                <section className="flex items-center justify-between rounded-2xl border border-white/10 bg-white/5 px-5 py-4">
-                    <span className="text-sm text-neutral-400">
-                        GotujTo
-                    </span>
-
-                    <span className="text-sm font-semibold">
-                        {appVersion}
-                    </span>
-                </section>
                 </div>
             </main>
         </>

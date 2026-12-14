@@ -18,7 +18,8 @@ const identity = value => value;
 const server = {query: identity, mutation: identity, internalMutation: identity, internalQuery: identity, action: identity, internalAction: identity};
 const v = new Proxy({}, {get: () => () => ({})});
 const stable = {stores: ["Lidl", "Biedronka"], customaryUnits: [], metricUnits: [], dietTypes: [], mealTypes: [], occasions: []};
-const common = {"./_generated/server": server, "convex/values": {v, ConvexError: Error}, "../shared/data/stableData": stable, "./lib/requireAdmin": {requireAdmin() {}}, "./_generated/api": {internal: {deals: {deleteExpired: "delete"}}}};
+const expansion = load("lib/expandPromotionRelations.ts", {});
+const common = {"./_generated/server": server, "convex/values": {v, ConvexError: Error}, "../shared/data/stableData": stable, "./lib/requireAdmin": {requireAdmin() {}}, "./lib/expandPromotionRelations": expansion, "./_generated/api": {internal: {deals: {deleteExpired: "delete"}}}};
 
 test("zapisuje promocję bez cen i pomija identyczny wpis", async () => {
   const {createDeals} = load("deals.ts", common);
@@ -68,7 +69,7 @@ test("feed liczy grupy i pokazuje wszystkie sklepy pasujących zamienników", as
         },
         filter() { return this; },
         async collect() {
-          const source = table === "deals" ? deals : ingredients;
+          const source = table === "deals" ? deals : table === "promotionProductRelations" ? [] : ingredients;
           return source.filter(item => Object.entries(conditions).every(([key, value]) => item[key] === value));
         },
       };

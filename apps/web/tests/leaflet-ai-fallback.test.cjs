@@ -362,6 +362,7 @@ test("dopasowuje nazwę zwróconą przez AI do istniejącego identyfikatora prod
       assert.match(prompt, /Super cena/);
       assert.match(prompt, /kartą lojalnościową lub aplikacją/);
       assert.match(prompt, /system przypisze jej zakres całej gazetki/);
+      assert.match(prompt, /podano tylko początek.*pozostaw e=null/);
       const itemSchema = request.generationConfig.responseJsonSchema.properties.offers.items;
       assert.ok(itemSchema.required.includes("m"));
       assert.ok(!itemSchema.required.includes("pct"));
@@ -387,6 +388,24 @@ test("dopasowuje nazwę zwróconą przez AI do istniejącego identyfikatora prod
   assert.equal(result.offers[0].startsAt, "2026-12-10");
   assert.equal(result.offers[0].endsAt, "2026-12-12");
   assert.equal(result.offers[0].hasOwnDate, true);
+});
+
+test("termin od podanego dnia otrzymuje koniec gazetki w wyniku analizy", async () => {
+  const normalizerSource = fs.readFileSync(path.join(__dirname, "../../../packages/convex/lib/leafletNormalization.ts"), "utf8");
+  const normalizerCode = ts.transpileModule(normalizerSource, {compilerOptions: {module: ts.ModuleKind.CommonJS}}).outputText;
+  const normalizer = {};
+  new Function("exports", normalizerCode)(normalizer);
+  const fallback = mockFetch({}, []);
+  const handler = loadAction(async (url, options) => {
+    if (!url.includes(":generateContent")) return fallback(url, options);
+    const result = {...compactResult(1, [{page: 1, productName: "Mleko", startsAt: "2026-12-14", hasOwnDate: true}]), leafletStartsAt: "2026-12-10", leafletEndsAt: "2026-12-16"};
+    return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text: JSON.stringify(result)}]}}]});
+  }, false, undefined, normalizer.normalizeLeafletOffers);
+  const ctx = makeContext();
+  await runJob(handler, ctx);
+  const [offer] = JSON.parse(ctx.getJob().resultJson).offers;
+  assert.equal(offer.startsAt, "2026-12-14");
+  assert.equal(offer.endsAt, "2026-12-16");
 });
 
 test("Super cena bez ceny i procentu przechodzi pełne przetwarzanie", async () => {

@@ -24,6 +24,7 @@ import type * as leafletGemini from "../leafletGemini.js";
 import type * as leafletIgnored from "../leafletIgnored.js";
 import type * as legal from "../legal.js";
 import type * as lib_dealIngredientCounts from "../lib/dealIngredientCounts.js";
+import type * as lib_expandPromotionRelations from "../lib/expandPromotionRelations.js";
 import type * as lib_leafletDates from "../lib/leafletDates.js";
 import type * as lib_leafletGeminiDiagnostics from "../lib/leafletGeminiDiagnostics.js";
 import type * as lib_leafletLimits from "../lib/leafletLimits.js";
@@ -40,7 +41,6 @@ import type * as notifications from "../notifications.js";
 import type * as products from "../products.js";
 import type * as recipeImports from "../recipeImports.js";
 import type * as recipes from "../recipes.js";
-import type * as social from "../social.js";
 import type * as userDashboard from "../userDashboard.js";
 
 import type {
@@ -66,6 +66,7 @@ declare const fullApi: ApiFromModules<{
   leafletIgnored: typeof leafletIgnored;
   legal: typeof legal;
   "lib/dealIngredientCounts": typeof lib_dealIngredientCounts;
+  "lib/expandPromotionRelations": typeof lib_expandPromotionRelations;
   "lib/leafletDates": typeof lib_leafletDates;
   "lib/leafletGeminiDiagnostics": typeof lib_leafletGeminiDiagnostics;
   "lib/leafletLimits": typeof lib_leafletLimits;
@@ -82,7 +83,6 @@ declare const fullApi: ApiFromModules<{
   products: typeof products;
   recipeImports: typeof recipeImports;
   recipes: typeof recipes;
-  social: typeof social;
   userDashboard: typeof userDashboard;
 }>;
 
