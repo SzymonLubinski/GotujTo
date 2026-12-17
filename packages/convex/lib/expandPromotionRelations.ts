@@ -1,8 +1,8 @@
-import type {Doc, Id} from "../_generated/dataModel";
+import type {Id} from "../_generated/dataModel";
 import type {QueryCtx} from "../_generated/server";
 
 /** Expand only explicitly configured, one-way matches; persisted deals remain unchanged. */
-export async function expandPromotionRelations(ctx: QueryCtx, deals: Doc<"deals">[]) {
+export async function expandPromotionRelations<T extends {productId: Id<"products">}>(ctx: QueryCtx, deals: T[]) {
   const sourceIds = [...new Set(deals.map(deal => deal.productId))];
   const relations = await Promise.all(sourceIds.map(sourceProductId =>
     ctx.db.query("promotionProductRelations").withIndex("by_source", q => q.eq("sourceProductId", sourceProductId)).collect(),

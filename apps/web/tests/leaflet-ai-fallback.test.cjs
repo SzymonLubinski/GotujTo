@@ -8,8 +8,12 @@ const matchSource = fs.readFileSync(path.join(__dirname, "../../../packages/conv
 const matchCode = ts.transpileModule(matchSource, {compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022}}).outputText;
 const productMatch = {};
 new Function("exports", matchCode)(productMatch);
+const categorySource = fs.readFileSync(path.join(__dirname, "../../../packages/convex/lib/leafletCategoryMap.ts"), "utf8");
+const categoryCode = ts.transpileModule(categorySource, {compilerOptions: {module: ts.ModuleKind.CommonJS}}).outputText;
+const categories = {};
+new Function("exports", categoryCode)(categories);
 
-function loadAction(fetchMock, usePaidKey = false, filterOffers = offers => ({offers, counts: {excluded: 0, duplicates: 0}}), normalizeOffers = offers => offers, pageCount = 1, makeBatch) {
+function loadAction(fetchMock, usePaidKey = false, filterOffers = offers => ({offers, counts: {excluded: 0, duplicates: 0}}), normalizeOffers = offers => offers, pageCount = 1, makeBatch, catalog = [{_id: "product", name: "produkt"}]) {
   const source = fs.readFileSync(path.join(__dirname, "../../../packages/convex/leafletAnalyze.ts"), "utf8");
   const code = ts.transpileModule(source, {compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true}}).outputText;
   const identity = value => value;
@@ -17,18 +21,19 @@ function loadAction(fetchMock, usePaidKey = false, filterOffers = offers => ({of
   const functions = {internalAction: identity, internalMutation: identity, internalQuery: identity, mutation: identity, query: identity};
   const modules = {
     "./_generated/server": functions,
-    "./_generated/api": {internal: {leafletAnalyze: {analyze: "next", deleteR2File: "deleteR2"}, leafletGemini: {getInternal: "job", getStatus: "status", scheduleNext: "schedule", saveBatchAndSchedule: "saveBatch", requestR2Cleanup: "cleanup", finishR2Cleanup: "cleaned", update: "update", markFailed: "failed", getCurrentProducts: "products"}, leafletIgnored: {getForNames: "ignored"}, leafletAliases: {getForNames: "aliases"}}},
+    "./_generated/api": {internal: {leafletAnalyze: {analyze: "next", deleteR2File: "deleteR2"}, leafletGemini: {getInternal: "job", getStatus: "status", scheduleNext: "schedule", saveBatchAndSchedule: "saveBatch", requestR2Cleanup: "cleanup", finishR2Cleanup: "cleaned", update: "update", markFailed: "failed", getCurrentProducts: "products"}, leafletIgnored: {getForNames: "ignored"}, leafletAliases: {getForNames: "aliases"}, promotionGroups: {listForAnalysis: "groups"}}},
     "convex/values": {v},
     "../shared/data/stableData": {stores: ["sklep"]},
     "./lib/requireAdmin": {requireAdmin() {}},
     "./lib/leafletDates": {leafletCalendar: () => [{date: "2026-12-09", weekday: "środa"}]},
     "./lib/leafletGeminiDiagnostics": {inspectGeminiResponse: async response => ({line: `HTTP ${response.status}`, modelVersion: null})},
     "./lib/leafletProductMatch": productMatch,
+    "./lib/leafletCategoryMap": categories,
     "./lib/leafletOfferFilter": {filterLeafletOffers: filterOffers},
     "./lib/leafletNormalization": {normalizeLeafletOffers: normalizeOffers},
     "./lib/leafletPdf": {LEAFLET_BATCH_SIZE: 10, makeLeafletPdfBatch: makeBatch ?? (async (data, startPage) => ({data, startPage, pageCount, endPage: Math.min(startPage + 10, pageCount)}))},
     "./lib/leafletLimits": {MAX_LEAFLET_BYTES: 45 * 1024 * 1024},
-    "./products-catalog.json": [{_id: "product", name: "produkt"}],
+    "./products-catalog.json": catalog,
   };
   const exports = {};
   new Function("require", "exports", "fetch", "process", code)(name => {
@@ -101,11 +106,99 @@ function mockFetch(openAiResponse, requests) {
 
 function compactResult(pageCount, offers = []) {
   return {pageCount, leafletStartsAt: null, leafletEndsAt: null, offers: offers.map(offer => ({
-    p: offer.page, n: offer.productName, m: offer.matchedProductName ?? null,
+    p: offer.page, n: offer.productName, m: offer.matchedProductName ?? null, k: offer.category ?? "skladnik", g: offer.groupNames ?? null, x: offer.groupRestricted ?? false,
     c: offer.promotionDescription ?? null, u: offer.unit ?? null,
     s: offer.startsAt ?? null, e: offer.endsAt ?? null, h: offer.hasOwnDate ?? false,
   }))};
 }
+
+test("płatna analiza używa wyłącznie wybranego modelu i klucza we wszystkich partiach", async () => {
+  const requests = [];
+  const fallback = mockFetch({}, []);
+  const handler = loadAction(async (url, options = {}) => {
+    if (url.includes(":generateContent")) {
+      requests.push({url, key: options.headers["x-goog-api-key"], body: JSON.parse(options.body)});
+      return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text: JSON.stringify(compactResult(10))}]}}]});
+    }
+    return fallback(url, options);
+  }, true, undefined, undefined, 21);
+  const ctx = makeContext();
+  ctx.setJob({analysisMode: "paid"});
+  await runJob(handler, ctx);
+  assert.equal(ctx.getJob().status, "complete");
+  assert.equal(requests.length, 3);
+  assert.ok(requests.every(request => request.url.includes("/gemini-3.8-flash:generateContent")));
+  assert.ok(requests.every(request => request.key === "paid-test"));
+  assert.ok(requests.every(request => request.body.generationConfig.thinkingConfig.thinkingLevel === "LOW"));
+  assert.equal(ctx.queue.length, 0);
+});
+
+test("błąd płatnego modelu nie uruchamia kolejnych płatnych ani darmowych modeli", async () => {
+  const requests = [];
+  const handler = loadAction(mockFetch({}, requests), true);
+  const ctx = makeContext();
+  ctx.setJob({analysisMode: "paid"});
+  await runJob(handler, ctx);
+  assert.equal(ctx.getJob().status, "failed");
+  assert.equal(requests.length, 1);
+  assert.match(requests[0], /gemini-3\.8-flash/);
+  assert.equal(ctx.queue.length, 0);
+});
+
+test("brak klucza płatnego kończy analizę bez zapytania do Gemini", async () => {
+  let requests = 0;
+  const handler = loadAction(async () => { requests++; throw new Error("Nie powinno być zapytania"); });
+  const ctx = makeContext();
+  ctx.setJob({analysisMode: "paid"});
+  await runJob(handler, ctx);
+  assert.equal(ctx.getJob().status, "failed");
+  assert.equal(requests, 0);
+});
+
+test("dopasowuje liczbę mnogą i schab bez kości nawet, gdy model nie poda nazwy katalogowej", async () => {
+  const catalog = [{_id: "orange", name: "pomarańcza"}, {_id: "pork", name: "schab wieprzowy"}];
+  const fallback = mockFetch({}, []);
+  const handler = loadAction(async (url, options) => {
+    if (!url.includes(":generateContent")) return fallback(url, options);
+    const offers = [{page: 1, productName: "Pomarańcze"}, {page: 1, productName: "Schab wieprzowy bez kości"}];
+    return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text: JSON.stringify(compactResult(1, offers))}]}}]});
+  }, false, undefined, undefined, 1, undefined, catalog);
+  const ctx = makeContext();
+  const originalQuery = ctx.runQuery;
+  ctx.runQuery = async (name, args) => name === "products"
+    ? catalog.filter(product => args.ids.includes(product._id)).map(product => ({id: product._id, name: product.name}))
+    : originalQuery(name, args);
+  await runJob(handler, ctx);
+  assert.equal(ctx.getJob().status, "complete");
+  const offers = JSON.parse(ctx.updates.at(-1).resultJson).offers;
+  assert.deepEqual(offers.map(offer => offer.matchedProductId), ["orange", "pork"]);
+  assert.ok(offers.every(offer => offer.matchSource === "catalog"));
+});
+
+test("oferta na dwie całe grupy jest rozdzielana, a oferta ograniczona do marki wymaga uwagi", async () => {
+  const fallback = mockFetch({}, []);
+  const handler = loadAction(async (url, options) => {
+    if (!url.includes(":generateContent")) return fallback(url, options);
+    const offers = [
+      {page: 1, productName: "Wszystkie ryże i makarony", groupNames: ["ryże", "makarony"], promotionDescription: "Druga sztuka -40%"},
+      {page: 1, productName: "Wybrane kasze marki X", matchedProductName: "produkt", groupNames: ["kasze"], groupRestricted: false},
+    ];
+    return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text: JSON.stringify(compactResult(1, offers))}]}}]});
+  });
+  const ctx = makeContext();
+  const originalQuery = ctx.runQuery;
+  ctx.runQuery = async (name, args) => name === "groups"
+    ? [{id: "rice", name: "ryże", productCount: 2}, {id: "pasta", name: "makarony", productCount: 4}, {id: "groats", name: "kasze", productCount: 3}]
+    : originalQuery(name, args);
+  await runJob(handler, ctx);
+  assert.equal(ctx.getJob().status, "complete");
+  const offers = JSON.parse(ctx.updates.at(-1).resultJson).offers;
+  assert.deepEqual(offers.slice(0, 2).map(offer => offer.matchedGroupId), ["rice", "pasta"]);
+  assert.equal(offers[0].promotionDescription, "Druga sztuka -40%");
+  assert.equal(offers[2].matchedGroupId, null);
+  assert.equal(offers[2].matchedProductId, null);
+  assert.equal(offers[2].groupRestricted, true);
+});
 
 test("analiza pobiera PDF z R2 zamiast z magazynu Convex i planuje sprzątanie", async () => {
   const fallback = mockFetch({}, []);
@@ -418,6 +511,7 @@ test("Super cena bez ceny i procentu przechodzi pełne przetwarzanie", async () 
   const filter = {};
   new Function("require", "exports", filterCode)(name => {
     if (name === "./leafletProductMatch") return productMatch;
+    if (name === "./leafletCategoryMap") return categories;
     throw new Error("Unexpected import: " + name);
   }, filter);
   const fallbackFetch = mockFetch({}, []);

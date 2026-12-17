@@ -25,6 +25,41 @@ export function catalogProductIdForName(name: unknown, index: ReadonlyMap<string
   return typeof name === "string" ? index.get(normalizeLeafletProductName(name)) ?? null : null;
 }
 
+// Only use a unique whole-name match; retain varieties, brands and qualifiers.
+export function catalogProductIdForOffer(name: unknown, index: ReadonlyMap<string, string | null>) {
+  if (typeof name !== "string") return null;
+  const original = normalizeLeafletNameVariant(name);
+  if (index.has(original)) return index.get(original) ?? null;
+  const withoutBone = original.replace(/\s+bez\s+kości$/u, "").trim();
+  const directlyMatched = index.get(withoutBone);
+  if (directlyMatched) return directlyMatched;
+  if (index.has(withoutBone)) return null;
+  const words = withoutBone.split(" ");
+  if (!withoutBone || words.some(word => !/^[\p{L}]+$/u.test(word))) return null;
+  let match: string | null = null;
+  for (const [candidate, id] of index) {
+    const candidateWords = candidate.split(" ");
+    if (candidateWords.length !== words.length) continue;
+    let changed = false;
+    const same = candidateWords.every((word, i) => {
+      if (word === words[i]) return true;
+      if (word.length < 4) return false;
+      const forms = word.endsWith("a")
+        ? ["y", "i", "e"].map(ending => word.slice(0, -1) + ending)
+        : /[^aeiouyąęó]$/u.test(word)
+          ? ["y", "i", "e"].map(ending => word + ending)
+          : word.endsWith("owy") ? [word.slice(0, -1) + "e"] : [];
+      if (!forms.includes(words[i])) return false;
+      changed = true;
+      return true;
+    });
+    if (!same || !changed) continue;
+    if (!id || match && match !== id) return null;
+    match = id;
+  }
+  return match;
+}
+
 export function findRememberedAliasMatches(
   names: string[],
   rules: {normalizedName: string; productId: string}[],
@@ -77,11 +112,15 @@ export function refreshLeafletOfferMatches<T extends {
   aiMatchedProductId?: string | null;
   aiMatchedProductName?: string | null;
   aiMatchUnavailable?: boolean;
+  aiMatchSource?: "ai" | "catalog" | null;
+  groupName?: string;
+  groupRestricted?: boolean;
 }>(offers: T[], rules: {normalizedName: string; productId: string; productName: string | null}[]): T[] {
   const matches = findRememberedAliasMatches(offers.map(offer => offer.productName), rules);
   const byName = new Map(matches.map(match => [match.normalizedName, match]));
   const namesById = new Map(rules.filter(rule => rule.productName !== null).map(rule => [rule.productId, rule.productName]));
   return offers.map(offer => {
+    if (offer.groupName || offer.groupRestricted) return offer;
     const saved = byName.get(normalizeLeafletProductName(offer.productName));
     const name = saved ? namesById.get(saved.productId) : null;
     if (saved && name) return {
@@ -92,7 +131,7 @@ export function refreshLeafletOfferMatches<T extends {
       ...offer, matchedProductId: offer.aiMatchedProductId ?? null,
       matchedProductName: offer.aiMatchedProductName ?? null,
       matchUnavailable: offer.aiMatchUnavailable ?? false,
-      matchSource: offer.aiMatchedProductName ? "ai" : null,
+      matchSource: offer.aiMatchedProductName ? offer.aiMatchSource ?? "ai" : null,
     } as T;
     if (offer.matchSource === "remembered" || offer.matchSource === "rememberedVariant") return {
       ...offer, matchedProductId: null, matchedProductName: null,

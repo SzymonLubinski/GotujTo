@@ -12,8 +12,25 @@ function load(file, imports = {}) {
   return exports;
 }
 const match = load("leafletProductMatch.ts");
-const {filterLeafletOffers} = load("leafletOfferFilter.ts", {"./leafletProductMatch": match});
+const categories = load("leafletCategoryMap.ts");
+const {filterLeafletOffers} = load("leafletOfferFilter.ts", {"./leafletProductMatch": match, "./leafletCategoryMap": categories});
 const offer = (productName, promotionDescription = null) => ({productName, promotionDescription});
+
+test("mapa kategorii odrzuca wykluczenia niezależnie od nazwy i zachowuje składniki", () => {
+  const {offers, counts} = filterLeafletOffers([
+    {productName: "Nowy środek marki X", category: "czystosc"},
+    {productName: "Napój marki Y", category: "napoje_wykluczone"},
+    {productName: "Makaron", category: "skladnik"},
+    {productName: "Nieznany produkt", category: "niepewne"},
+  ]);
+  assert.deepEqual(offers.map(item => item.productName), ["Makaron", "Nieznany produkt"]);
+  assert.equal(counts.excluded, 2);
+});
+
+test("filtr rozpoznaje dodatkowe napoje i środki czystości, bez odrzucania składników", () => {
+  const {offers} = filterLeafletOffers(["Pepsi", "Woda gazowana", "Kapsułki do prania", "Płyn do płukania", "Woda", "Ciasto na pierogi"].map(name => offer(name)));
+  assert.deepEqual(offers.map(item => item.productName), ["Woda", "Ciasto na pierogi"]);
+});
 
 test("pomija powtórzenia, ale zachowuje oferty o różnych warunkach", () => {
   const {offers, counts} = filterLeafletOffers([

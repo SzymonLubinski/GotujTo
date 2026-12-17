@@ -41,11 +41,11 @@ export const start = mutation({
 });
 
 export const prepareR2 = mutation({
-  args: {adminSecret: v.string(), fileName: v.string(), store: v.union(...stores.map(s => v.literal(s))), r2File: r2FileValidator},
-  handler: async (ctx, {adminSecret, fileName, store, r2File}) => {
+  args: {adminSecret: v.string(), fileName: v.string(), store: v.union(...stores.map(s => v.literal(s))), r2File: r2FileValidator, analysisMode: v.optional(v.union(v.literal("free"), v.literal("paid")))},
+  handler: async (ctx, {adminSecret, fileName, store, r2File, analysisMode}) => {
     requireAdmin(adminSecret);
     if (fileName.length > 200 || !fileName.toLowerCase().endsWith(".pdf") || !validR2File(r2File)) throw new Error("Nieprawidłowe dane gazetki.");
-    const id = await ctx.db.insert("leafletAnalysisJobs", {fileName, store, r2File, status: "uploading", createdAt: Date.now()});
+    const id = await ctx.db.insert("leafletAnalysisJobs", {fileName, store, r2File, analysisMode: analysisMode ?? "free", status: "uploading", createdAt: Date.now()});
     await ctx.scheduler.runAfter(60 * 60 * 1000, (internal as any).leafletGemini.expireR2Upload, {id});
     // Safety net if immediate cleanup cannot be scheduled after a completed job.
     await ctx.scheduler.runAfter(48 * 60 * 60 * 1000, (internal as any).leafletAnalyze.deleteR2File, {id, attempt: 0});
@@ -116,6 +116,7 @@ export const scheduleNext = internalMutation({
     if (!Number.isInteger(modelIndex) || modelIndex < 0 || modelIndex > 2) return false;
     const job = await ctx.db.get(id);
     if (!job || job.status !== "processing") return false;
+    if (job.analysisMode === "paid") return false;
     await ctx.scheduler.runAfter(0, (internal as any).leafletAnalyze.analyze, {id, modelIndex});
     return true;
   },

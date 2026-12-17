@@ -73,6 +73,19 @@ export default defineSchema({
     }).index("by_source", ["sourceProductId"])
         .index("by_source_target", ["sourceProductId", "targetProductId"]),
 
+    promotionGroups: defineTable({
+        name: v.string(),
+        productIds: v.array(v.id("products")),
+    }).index("by_name", ["name"]),
+
+    promotionGroupDeals: defineTable({
+        groupId: v.id("promotionGroups"),
+        store: v.union(...stores.map((store) => v.literal(store))),
+        promotionDescription: v.optional(v.string()),
+        startsAt: v.number(),
+        endsAt: v.number(),
+    }).index("by_store_endsAt", ["store", "endsAt"]),
+
     leafletProductCatalogs: defineTable({
         name: v.string(),
         products: v.array(v.object({productId: v.id("products"), name: v.string()})),
@@ -98,6 +111,7 @@ export default defineSchema({
         fileName: v.string(),
         store: v.union(...stores.map((store) => v.literal(store))),
         compareCatalog: v.optional(v.boolean()),
+        analysisMode: v.optional(v.union(v.literal("free"), v.literal("paid"))),
         status: v.union(v.literal("uploading"), v.literal("queued"), v.literal("processing"), v.literal("complete"), v.literal("failed"), v.literal("cancelled")),
         resultJson: v.optional(v.string()),
         analysisStateJson: v.optional(v.string()),

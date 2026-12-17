@@ -104,6 +104,17 @@ test("nie można zaplanować dawnego płatnego modelu", async () => {
   assert.equal(ctx.scheduled.length, 0);
 });
 
+test("tryb płatny nie planuje kolejnych modeli i pozostaje płatny po wznowieniu", async () => {
+  const ctx = makeContext({analysisMode: "paid"});
+  assert.equal(await functions.scheduleNext.handler(ctx, {id: "job", modelIndex: 1}), false);
+  assert.equal(ctx.scheduled.length, 0);
+  ctx.job.status = "failed";
+  ctx.job.resumeExpiresAt = Date.now() + 100000;
+  assert.deepEqual(await functions.resume.handler(ctx, {adminSecret: "admin", id: "job"}), {ok: true});
+  assert.equal(ctx.job.analysisMode, "paid");
+  assert.deepEqual(ctx.scheduled[0].args, {id: "job", modelIndex: 0});
+});
+
 test("sprzątanie usuwa tylko przeterminowany niezmieniony postęp", async () => {
   const expired = Date.now() - 1;
   const ctx = makeContext({status: "failed", resumeExpiresAt: expired});
@@ -172,6 +183,12 @@ test("nowe zadanie R2 oczekuje na upload i uruchamia analizę tylko raz", async 
   assert.equal(await functions.activateR2.handler(ctx, {adminSecret: "admin", id}), true);
   assert.equal(ctx.job.status, "queued");
   assert.equal(ctx.scheduled.filter(entry => entry.name === "analyze").length, 1);
+});
+
+test("wybór analizy płatnej zostaje zapisany przy tworzeniu zadania R2", async () => {
+  const ctx = makeContext();
+  await functions.prepareR2.handler(ctx, {adminSecret: "admin", fileName: "gazetka.pdf", store: "Lidl", r2File, analysisMode: "paid"});
+  assert.equal(ctx.job.analysisMode, "paid");
 });
 
 test("stan publiczny nie ujawnia adresów dostępu do pliku R2", async () => {

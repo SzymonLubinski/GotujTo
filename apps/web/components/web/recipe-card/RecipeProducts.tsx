@@ -16,10 +16,11 @@ type Ingredient =
 type RecipeProductsProps = {
     ingredientGroups: RecipeResult["ingredientGroups"];
     dealStoresByProductId: ReadonlyMap<string, readonly string[]>;
+    dealConditionsByProductId: ReadonlyMap<string, readonly string[]>;
     unitSystem: "metric" | "customary";
 };
 
-export default function RecipeProducts({ingredientGroups, dealStoresByProductId, unitSystem}: RecipeProductsProps) {
+export default function RecipeProducts({ingredientGroups, dealStoresByProductId, dealConditionsByProductId, unitSystem}: RecipeProductsProps) {
     const [selectedIndexes, setSelectedIndexes] =
         useState<Record<number, number>>({});
 
@@ -135,6 +136,9 @@ export default function RecipeProducts({ingredientGroups, dealStoresByProductId,
                                         </Badge>
                                     )}
                                 </div>
+                                {(dealConditionsByProductId.get(ingredient.productId) ?? []).map(condition =>
+                                    <p key={condition} className="mt-1 text-xs text-muted-foreground">{condition}</p>,
+                                )}
                             </div>
 
                             {hasSubstitutes && (

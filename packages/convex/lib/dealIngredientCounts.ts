@@ -1,10 +1,11 @@
 type Ingredient<T extends string> = {productId: T; substitutionGroup: number; groupLevel: number};
 
-/** Ordinary salt and pepper are pantry staples; chilli and Sichuan pepper are distinct ingredients. */
+/** Exclude water, ordinary salt and pepper; chilli and Sichuan pepper remain distinct. */
 export function isBasicSeasoning(name: string | undefined): boolean {
   if (!name) return false;
   const normalized = name.toLocaleLowerCase("pl-PL").normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "").replace(/ł/g, "l");
+  if (normalized.trim() === "woda") return true;
   if (/\b(cayenne|syczuansk\w*)\b/u.test(normalized)) return false;
   return /(?:^|[^a-z0-9])(?:sol|pieprz|pieprzu)(?:$|[^a-z0-9])/u.test(normalized);
 }

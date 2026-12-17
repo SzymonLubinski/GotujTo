@@ -5,8 +5,9 @@ import {internal} from "./_generated/api";
 import {v} from "convex/values";
 import {leafletCalendar} from "./lib/leafletDates";
 import {inspectGeminiResponse} from "./lib/leafletGeminiDiagnostics";
-import {catalogProductIdForName, filterIgnoredLeafletOffers, indexCatalogNames, normalizeLeafletProductName, resolveLeafletProduct, resolveRememberedProduct} from "./lib/leafletProductMatch";
+import {catalogProductIdForName, catalogProductIdForOffer, filterIgnoredLeafletOffers, indexCatalogNames, normalizeLeafletProductName, resolveLeafletProduct, resolveRememberedProduct} from "./lib/leafletProductMatch";
 import {filterLeafletOffers} from "./lib/leafletOfferFilter";
+import {LEAFLET_CATEGORIES, LEAFLET_CATEGORY_MAP} from "./lib/leafletCategoryMap";
 import {normalizeLeafletOffers} from "./lib/leafletNormalization";
 import {MAX_LEAFLET_BYTES} from "./lib/leafletLimits";
 import {LEAFLET_BATCH_SIZE, makeLeafletPdfBatch} from "./lib/leafletPdf";
@@ -16,6 +17,7 @@ const internalJobs = (internal as any).leafletGemini;
 const MAX_BYTES = MAX_LEAFLET_BYTES;
 const LEAFLET_MODEL = "gemini-flash-lite-latest";
 const GOOGLE_MODELS = [LEAFLET_MODEL, "gemini-3.1-flash-lite", "gemini-3.6-flash"];
+const PAID_MODEL = "gemini-3.8-flash";
 const MODEL_TIMEOUT_MS = 240000;
 const MAX_OUTPUT_TOKENS = 65536;
 class PublicError extends Error {}
@@ -28,6 +30,9 @@ export const analyze = internalAction({
     // The job is fetched through an internal query; credentials are never sent to the browser.
     const job = await ctx.runQuery(internalJobs.getInternal, {id});
     if (!Number.isInteger(modelIndex) || modelIndex < 0 || modelIndex > 3 || !job || !["queued", "processing"].includes(job.status) || (modelIndex > 0 && job.status !== "processing")) return;
+    const paid = job.analysisMode === "paid";
+    if (paid && modelIndex !== 0) return;
+    const selectedModels = paid ? [PAID_MODEL] : GOOGLE_MODELS;
     const remoteFiles: {name: string; key: string}[] = [];
     let previous: any = null;
     try { if (job.status === "processing" && job.progressJson) previous = JSON.parse(job.progressJson); }
@@ -37,10 +42,10 @@ export const analyze = internalAction({
     try { if (job.analysisStateJson) state = JSON.parse(job.analysisStateJson); }
     catch { invalidState = true; }
     const trace: string[] = Array.isArray(previous?.events) ? previous.events.filter((event: unknown): event is string => typeof event === "string") : [];
-    const hasPreviousModels = Array.isArray(previous?.models) && previous.models.length >= 3 && previous.models.slice(0, 3).every((entry: unknown) => entry && typeof entry === "object");
-    const models: {model: string; status: "waiting" | "running" | "success" | "failed" | "skipped"; startedAt: number | null; finishedAt: number | null; detail: string}[] = modelIndex > 0 && hasPreviousModels ? previous.models.slice(0, 3) : GOOGLE_MODELS.map(model => ({model, status: "waiting", startedAt: null, finishedAt: null, detail: ""}));
+    const hasPreviousModels = Array.isArray(previous?.models) && previous.models.length >= selectedModels.length && previous.models.slice(0, selectedModels.length).every((entry: unknown) => entry && typeof entry === "object");
+    const models: {model: string; status: "waiting" | "running" | "success" | "failed" | "skipped"; startedAt: number | null; finishedAt: number | null; detail: string}[] = modelIndex > 0 && hasPreviousModels ? previous.models.slice(0, selectedModels.length) : selectedModels.map(model => ({model, status: "waiting", startedAt: null, finishedAt: null, detail: ""}));
     let modelVersion: string | null = null;
-    let usedModel: string = LEAFLET_MODEL;
+    let usedModel: string = selectedModels[0];
     let stage = "przygotowanie";
     let batchLabel = "";
     let continuing = false;
@@ -87,7 +92,7 @@ export const analyze = internalAction({
       await publishProgress();
       return diagnostic.line;
     }
-    const key = process.env.GEMINI_API_KEY;
+    const key = paid ? process.env.GEMINI_PAID_API_KEY : process.env.GEMINI_API_KEY;
     try {
       await publishProgress();
       if (invalidState || !state || !Array.isArray(state.offers) || (state.pageCount !== null && (!Number.isInteger(state.pageCount) || state.pageCount < 1))) {
@@ -111,7 +116,7 @@ export const analyze = internalAction({
       const signature = new TextDecoder().decode(await sourcePdf.slice(0, 5).arrayBuffer());
       if (signature !== "%PDF-") throw new PublicError("Przesłany plik nie jest plikiem PDF.");
       pdfReady = true;
-      if (modelIndex >= GOOGLE_MODELS.length) throw new PublicError("Płatny model został wyłączony. Ponów analizę, aby użyć wyłącznie darmowych modeli.");
+      if (modelIndex >= selectedModels.length) throw new PublicError("Płatny model został wyłączony. Ponów analizę, aby użyć wyłącznie darmowych modeli.");
       if (job.analysisStateJson && state.mode !== "whole" && state.mode !== "batched-v1") throw new PublicError("Zapis pochodzi ze starszej wersji analizy. Ponów analizę gazetki.");
       if (state.mode === "batched-v1" && (!Number.isInteger(state.nextPage) || state.nextPage! < 1 || state.pageCount === null || state.nextPage! >= state.pageCount)) {
         throw new PublicError("Nie można odczytać zapisanego postępu analizy. Odrzuć go i rozpocznij analizę ponownie.");
@@ -121,6 +126,7 @@ export const analyze = internalAction({
         throw new PublicError("Plik katalogu produktów jest nieprawidłowy.");
       }
       const catalogNames = indexCatalogNames(productsCatalog);
+      const promotionGroups = await ctx.runQuery((internal as any).promotionGroups.listForAnalysis, {}) as {id: string; name: string; productCount: number}[];
       let parsed: any = null;
       if (state.mode === "whole" && state.pageCount !== null) {
         pdfReady = true;
@@ -181,9 +187,9 @@ export const analyze = internalAction({
         return uploaded;
       }
       const generationKey = key;
-      const label = "Gemini darmowe";
-      if (!generationKey) throw new PublicError("Darmowe Gemini nie jest skonfigurowane.");
-      const selectedModel = GOOGLE_MODELS[modelIndex];
+      const label = paid ? "Gemini płatne" : "Gemini darmowe";
+      if (!generationKey) throw new PublicError(paid ? "Płatne Gemini nie jest skonfigurowane. Ustaw GEMINI_PAID_API_KEY w Convex." : "Darmowe Gemini nie jest skonfigurowane.");
+      const selectedModel = selectedModels[modelIndex];
       const uploadStartedAt = Date.now();
       let file: GoogleFile;
       try { file = await uploadGooglePdf(generationKey, label); }
@@ -198,7 +204,7 @@ export const analyze = internalAction({
         entry.finishedAt = Date.now();
         entry.detail = detail;
         trace.push(`${label}: ${detail}`);
-        if (modelIndex === GOOGLE_MODELS.length - 1) throw new PublicError("Wyczerpano próby darmowych modeli Gemini; przesłanie PDF nie powiodło się. Sprawdź logi.");
+        if (modelIndex === selectedModels.length - 1) throw new PublicError(paid ? "Nie udało się przesłać PDF do płatnego Gemini. Sprawdź logi." : "Wyczerpano próby darmowych modeli Gemini; przesłanie PDF nie powiodło się. Sprawdź logi.");
         stage = "przygotowanie następnego modelu";
         await publishProgress();
         await scheduleNext(modelIndex + 1);
@@ -209,14 +215,17 @@ export const analyze = internalAction({
       const unambiguousNames = [...catalogNames.values()].flatMap(id => id ? [catalogById.get(id)!] : []);
       const catalogPrompt = `Przeanalizuj fragment gazetki sklepu ${job.store}, ${range}. Dziś w Polsce: ${calendar[0].date} (${calendar[0].weekday}); najbliższe dni: ${upcomingDays}.
 Przejrzyj kolejno wszystkie strony przesłanego fragmentu, również gęsto wypełnione ofertami. Dla każdej strony znajdź wszystkie pasujące oferty; nie wybieraj przykładów i nie kończ po znalezieniu kilku produktów. Każdy odrębny produkt promocyjny zwróć jako osobną ofertę. pageCount to liczba stron fragmentu (${batch.endPage - batch.startPage}), a p to numer strony w przesłanym fragmencie od 1.
-Wybieraj spożywcze składniki posiłków. Pomiń alkohol; gotowe dania (w tym gotowe pierogi, krokiety, pizza, lasagne i zupki chińskie), pączki, gotowe ciasta (makowiec, sernik, babka, piernik, zawijaniec z orzechami), słodycze, batony, wafelki, chipsy i chrupki; chleb i bułki; jogurty i serki Danio; kawę, herbatę, colę, Sprite i Fantę; kosmetyki, środki higieny i czyszczące. Zwykłe składniki, np. mleko, masło, śmietana, sery do gotowania, mąka i konserwy, są dozwolone. Nie wykluczaj surowego składnika tylko dlatego, że służy do przygotowania dania, np. ciasta na pierogi.
+${LEAFLET_CATEGORY_MAP}
+Dopasowuj nazwę do katalogu także przy różnicach liczby mnogiej i pojedynczej, odmianie gramatycznej oraz nieistotnym opisie, o ile nie zmienia rodzaju produktu. Przykłady: „pomarańcze” → „pomarańcza”, „schab wieprzowy bez kości” → „schab wieprzowy”. Nie usuwaj informacji o odmiennym rodzaju produktu, smaku lub specjalnych właściwościach. Jeśli istnieje kilka możliwych produktów albo nie ma pewności, ustaw m=null.
 Uwzględnij każdą pasującą ofertę oznaczoną jako promocyjna, także bez podanej ceny regularnej lub wartości rabatu: na przykład „Super cena”, „taniej o 20%” i cena z kartą lojalnościową lub aplikacją. Nie zapisuj ani nie wyliczaj cen. Powtórzoną ofertę tego samego produktu i warunków zwróć raz; zachowaj oferty różniące się warunkami lub terminem.
 leafletStartsAt i leafletEndsAt to zakres całej gazetki z pierwszej strony. ${batch.startPage === 0 ? "Odczytaj zakres z pierwszej strony przesłanego fragmentu." : `Zakres z pierwszej strony gazetki: ${state.leafletStartsAt ?? "brak odczytu"} – ${state.leafletEndsAt ?? "brak odczytu"}; powtórz te wartości w leafletStartsAt i leafletEndsAt.`} Sprawdź daty przy każdej ofercie oraz nagłówki strony. Gdy obowiązuje odrębny termin, ustaw h=true oraz wpisz go w s i e. Jeśli przy produkcie podano tylko początek (np. „od 14.12”), ustaw h=true, wpisz ten początek w s i pozostaw e=null; system przypisze koniec obowiązywania gazetki. Jeśli oferta nie ma własnego terminu, ustaw h=false i s=e=null: system przypisze jej zakres całej gazetki. Nie wykluczaj oferty tylko z powodu braku osobnych dat.
 Daty podawaj YYYY-MM-DD. Użyj podanego roku, a gdy go brak, ustal go z kontekstu, uwzględniając, że gazetka mogła zacząć się przed dzisiaj. Dzień tygodnia bez daty przypisz do terminu obowiązywania gazetki, a jeśli tego terminu nie ustalono, do najbliższego nadchodzącego wystąpienia według kalendarza powyżej. Koniec nie może poprzedzać początku; nie wymyślaj dat, których nie da się ustalić.
 Pola każdej oferty: p=numer strony od 1; n=nazwa z gazetki; m=dokładna nazwa z katalogu lub null bez jednoznacznego dopasowania; c=warunki promocji, w tym wymogi karty, aplikacji i liczby sztuk, lub null; u=gramatura; s=data początku własnego terminu; e=data końca; h=czy oferta ma własny termin. Nieznane wartości to null, z wyjątkiem h.
-Katalog nazw: ` + JSON.stringify(unambiguousNames);
+Katalog nazw: ` + JSON.stringify(unambiguousNames) + `
+Rozpoznawaj również promocje na całe grupy: ${JSON.stringify(promotionGroups.filter(group => group.productCount > 0).map(group => group.name))}.
+Pole g to lista dokładnych nazw grup z tej listy, jeśli gazetka obejmuje wszystkie produkty z każdej grupy; inaczej null. Przykład: wszystkie ryże i makarony → dwie nazwy grup. Nie przypisuj całej grupy, jeśli oferta dotyczy tylko wybranych produktów, marki lub konkretnych odmian. Pole x=true oznacza ograniczenie lub niepewność zakresu oferty grupowej; x=false dla pewnej oferty na całą grupę albo pojedynczego produktu, również z podaną marką. Wymóg aplikacji, karty lub liczby sztuk nie ogranicza grupy; zachowaj go w c. Dla oferty grupowej ustaw m=null. Nie traktuj marek, napojów ryżowych ani mąki ryżowej jako wszystkich ryżów.`;
       const nullableString = {type: ["string", "null"]};
-      const responseJsonSchema = {type: "object", properties: {pageCount: {type: "integer"}, leafletStartsAt: nullableString, leafletEndsAt: nullableString, offers: {type: "array", items: {type: "object", properties: {p: {type: "integer"}, n: {type: "string"}, m: nullableString, c: nullableString, u: nullableString, s: nullableString, e: nullableString, h: {type: "boolean"}}, required: ["p", "n", "m", "c", "u", "s", "e", "h"]}}}, required: ["pageCount", "leafletStartsAt", "leafletEndsAt", "offers"]};
+      const responseJsonSchema = {type: "object", properties: {pageCount: {type: "integer"}, leafletStartsAt: nullableString, leafletEndsAt: nullableString, offers: {type: "array", items: {type: "object", properties: {p: {type: "integer"}, n: {type: "string"}, m: nullableString, k: {type: "string", enum: LEAFLET_CATEGORIES}, g: {type: ["array", "null"], items: {type: "string"}}, x: {type: "boolean"}, c: nullableString, u: nullableString, s: nullableString, e: nullableString, h: {type: "boolean"}}, required: ["p", "n", "m", "k", "g", "x", "c", "u", "s", "e", "h"]}}}, required: ["pageCount", "leafletStartsAt", "leafletEndsAt", "offers"]};
       async function generateGoogle(model: string, generationKey: string, uploaded: GoogleFile, label: string, timeoutMs: number): Promise<any | null> {
         usedModel = model;
         stage = `Analiza: ${range} — oczekiwanie na ${model}`;
@@ -225,7 +234,7 @@ Katalog nazw: ` + JSON.stringify(unambiguousNames);
         entry.model = model;
         entry.status = "running";
         entry.startedAt = started;
-        if (model === "gemini-3.6-flash") trace.push(label + ": poziom rozumowania LOW");
+        if (model === "gemini-3.6-flash" || model === PAID_MODEL) trace.push(label + ": poziom rozumowania LOW");
         await publishProgress();
         async function finish(status: "success" | "failed", detail: string) {
           entry.status = status;
@@ -238,7 +247,7 @@ Katalog nazw: ` + JSON.stringify(unambiguousNames);
           response = await controlledFetch(base + "/v1beta/models/" + model + ":generateContent", {
             method: "POST",
             headers: {"x-goog-api-key": generationKey, "Content-Type": "application/json"},
-            body: JSON.stringify({contents: [{parts: [{text: catalogPrompt}, {file_data: {mime_type: "application/pdf", file_uri: uploaded.uri}}]}], generationConfig: {responseMimeType: "application/json", responseJsonSchema, temperature: 0, maxOutputTokens: MAX_OUTPUT_TOKENS, ...(model === "gemini-3.6-flash" ? {thinkingConfig: {thinkingLevel: "LOW"}} : {})}}),
+            body: JSON.stringify({contents: [{parts: [{text: catalogPrompt}, {file_data: {mime_type: "application/pdf", file_uri: uploaded.uri}}]}], generationConfig: {responseMimeType: "application/json", responseJsonSchema, temperature: 0, maxOutputTokens: MAX_OUTPUT_TOKENS, ...(model === "gemini-3.6-flash" || model === PAID_MODEL ? {thinkingConfig: {thinkingLevel: "LOW"}} : {})}}),
           }, timeoutMs);
         } catch (error) {
           if (error instanceof AnalysisStopped || error instanceof AnalysisControlError) throw error;
@@ -270,13 +279,19 @@ Katalog nazw: ` + JSON.stringify(unambiguousNames);
           }
           const nullableText = (value: unknown) => value === null || typeof value === "string";
           if (!nullableText(result.leafletStartsAt) || !nullableText(result.leafletEndsAt)) throw new Error("invalid leaflet dates");
-          result.offers = result.offers.map((offer: any) => {
+          result.offers = result.offers.flatMap((offer: any) => {
             if (!offer || !Number.isInteger(offer.p) || offer.p < 1 || offer.p > batch.endPage - batch.startPage ||
                 typeof offer.n !== "string" || !offer.n.trim() || !nullableText(offer.m) ||
                 !nullableText(offer.c) || !nullableText(offer.u) || !nullableText(offer.s) || !nullableText(offer.e) ||
-                typeof offer.h !== "boolean") throw new Error("invalid offer");
-            return {page: batch.startPage + offer.p, productName: offer.n, matchedProductName: offer.m,
-              promotionDescription: offer.c, unit: offer.u, startsAt: offer.s, endsAt: offer.e, hasOwnDate: offer.h};
+                typeof offer.h !== "boolean" || typeof offer.x !== "boolean" || !LEAFLET_CATEGORIES.includes(offer.k) ||
+                !(offer.g === null || Array.isArray(offer.g) && offer.g.every((name: unknown) => typeof name === "string"))) throw new Error("invalid offer");
+            const groupNames: string[] = offer.g === null ? [] : [...new Set<string>(offer.g)];
+            const scopeText = (offer.n + " " + (offer.c ?? "")).toLocaleLowerCase("pl-PL");
+            const restricted = offer.x || groupNames.length > 0 && /\b(wybran\w*|marki|marka|producenta|producentów)\b/iu.test(scopeText);
+            const groupOffer = restricted || groupNames.length > 0;
+            const base = {page: batch.startPage + offer.p, productName: offer.n, matchedProductName: groupOffer ? null : offer.m, category: offer.k,
+              promotionDescription: offer.c, unit: offer.u, startsAt: offer.s, endsAt: offer.e, hasOwnDate: offer.h, groupRestricted: restricted};
+            return groupNames.length && !restricted ? groupNames.map(groupName => ({...base, groupName})) : [base];
           });
           await finish("success", diagnostic + "; ofert: " + result.offers.length);
           return result;
@@ -289,7 +304,7 @@ Katalog nazw: ` + JSON.stringify(unambiguousNames);
       }
       parsed = await generateGoogle(selectedModel, generationKey, file, label, MODEL_TIMEOUT_MS);
       if (!parsed) {
-        if (modelIndex === GOOGLE_MODELS.length - 1) throw new PublicError("Żaden z darmowych modeli Gemini nie zakończył analizy. Sprawdź szczegóły w logach.");
+        if (modelIndex === selectedModels.length - 1) throw new PublicError(paid ? "Płatny model Gemini nie zakończył analizy. Sprawdź szczegóły w logach." : "Żaden z darmowych modeli Gemini nie zakończył analizy. Sprawdź szczegóły w logach.");
         stage = "przygotowanie następnego modelu";
         await publishProgress();
         await scheduleNext(modelIndex + 1);
@@ -327,8 +342,13 @@ Katalog nazw: ` + JSON.stringify(unambiguousNames);
       const pageNumbers = [...pagesWithOffers].sort((a, b) => a - b);
       if (pageNumbers.length) trace.push(`Numery stron z ofertami według AI: ${pageNumbers.slice(0, 60).join(", ")}${pageNumbers.length > 60 ? " (lista skrócona)" : ""}.`);
       trace.push(`Po filtrowaniu: ${activeOffers.length} ofert; ignorowane ręcznie: ${ignoredCount}; wykluczone produkty: ${filterStats.excluded}; duplikaty: ${filterStats.duplicates}.`);
+      const automaticMatches = new Map(activeOffers.map((offer: Record<string, unknown>) => [
+        offer,
+        offer.groupName || offer.groupRestricted || offer.category === "niepewne"
+          ? null : catalogProductIdForOffer(offer.productName, catalogNames),
+      ]));
       const proposedIds = [...new Set<string>(activeOffers
-        .map((offer: Record<string, unknown>) => catalogProductIdForName(offer.matchedProductName, catalogNames))
+        .flatMap((offer: Record<string, unknown>) => [catalogProductIdForName(offer.matchedProductName, catalogNames), automaticMatches.get(offer)])
         .filter((id: unknown): id is string => typeof id === "string" && catalogById.has(id)))];
       const currentProducts = await ctx.runQuery(internalJobs.getCurrentProducts, {ids: proposedIds}) as {id: string; name: string}[];
       const currentById = new Map(currentProducts.map(product => [product.id, product.name]));
@@ -339,17 +359,35 @@ Katalog nazw: ` + JSON.stringify(unambiguousNames);
       const rememberedProducts = await ctx.runQuery((internal as any).leafletAliases.getForNames, {names: normalizedNames}) as {normalizedName: string; productId: string; productName: string; matchType: "exact" | "variant"}[];
       const rememberedByName = new Map(rememberedProducts.map(product => [product.normalizedName, product]));
       const offers = activeOffers.map((offer: Record<string, unknown>) => {
+        if (typeof offer.groupName === "string" || offer.groupRestricted === true) {
+          const matches = promotionGroups.filter(group => group.name === offer.groupName && group.productCount > 0);
+          const group = offer.groupRestricted === true || matches.length !== 1 ? null : matches[0];
+          return {
+            ...offer,
+            originalProductName: offer.productName,
+            matchedProductId: null,
+            matchedProductName: null,
+            matchedGroupId: group?.id ?? null,
+            matchedGroupName: group?.name ?? null,
+            matchUnavailable: false,
+            matchSource: null,
+          };
+        }
         const remembered = resolveRememberedProduct(offer.productName, rememberedByName);
         const aiMatch = resolveLeafletProduct(catalogProductIdForName(offer.matchedProductName, catalogNames), catalogById, currentById);
-        const match = remembered ?? aiMatch;
+        const catalogMatch = resolveLeafletProduct(automaticMatches.get(offer), catalogById, currentById);
+        const suggestedMatch = aiMatch.matchedProductName ? aiMatch : catalogMatch;
+        const suggestionSource = aiMatch.matchedProductName ? "ai" : catalogMatch.matchedProductName ? "catalog" : null;
+        const match = remembered ?? suggestedMatch;
         return {
           ...offer,
           originalProductName: offer.productName,
-          aiMatchedProductId: aiMatch.matchedProductId,
-          aiMatchedProductName: aiMatch.matchedProductName,
-          aiMatchUnavailable: aiMatch.matchUnavailable,
+          aiMatchedProductId: suggestedMatch.matchedProductId,
+          aiMatchedProductName: suggestedMatch.matchedProductName,
+          aiMatchUnavailable: suggestedMatch.matchUnavailable,
+          aiMatchSource: suggestionSource,
           ...match,
-          matchSource: remembered ? (rememberedByName.get(normalizeLeafletProductName(offer.productName as string))?.matchType === "variant" ? "rememberedVariant" : "remembered") : match.matchedProductName ? "ai" : null,
+          matchSource: remembered ? (rememberedByName.get(normalizeLeafletProductName(offer.productName as string))?.matchType === "variant" ? "rememberedVariant" : "remembered") : suggestionSource,
         };
       });
       const resultJson = JSON.stringify({version: 1, store: job.store, source: {name: job.fileName, pageCount: parsed.pageCount}, offers, errors: [], ignoredCount, filterStats, diagnostics: {requestedModel: usedModel, modelVersion, pagesWithOffers: pagesWithOffers.size, trace: trace.slice(-30)}});

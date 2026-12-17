@@ -62,6 +62,17 @@ export default function RecipeDetailsScreen() {
 
         return storesByProductId;
     }, [deals]);
+    const dealConditionsByProductId = useMemo(() => {
+        const conditions = new Map<string, string[]>();
+        for (const deal of deals ?? []) {
+            if (!deal.promotionDescription) continue;
+            const text = `${deal.store}: ${deal.promotionDescription}`;
+            const current = conditions.get(deal.productId) ?? [];
+            if (!current.includes(text)) current.push(text);
+            conditions.set(deal.productId, current);
+        }
+        return conditions;
+    }, [deals]);
 
     const dealProductIds = useMemo(() => {
         return [...dealStoresByProductId.keys()] as Id<"products">[];
@@ -212,6 +223,7 @@ export default function RecipeDetailsScreen() {
                 <View className="mt-5">
                     <RecipeIngredients ingredientGroups={ingredientGroups}
                                        dealStoresByProductId={dealStoresByProductId}
+                                       dealConditionsByProductId={dealConditionsByProductId}
                                        unitSystem={unitSystem}
                     />
                 </View>

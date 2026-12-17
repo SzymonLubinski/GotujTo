@@ -19,11 +19,17 @@ const offerSchema = z.object({
     originalProductName: z.string().trim().min(1).max(300).optional(),
     matchedProductId: z.string().nullable().optional(),
     matchedProductName: z.string().nullable().optional(),
+    matchedGroupId: z.string().nullable().optional(),
+    matchedGroupName: z.string().nullable().optional(),
+    groupName: z.string().optional(),
+    groupRestricted: z.boolean().optional(),
+    category: z.enum(["skladnik", "alkohol", "czystosc", "higiena", "napoje_wykluczone", "danie_gotowe", "slodycze_przekaski", "pieczywo", "jogurt_danio", "niepewne"]).optional(),
     matchUnavailable: z.boolean().optional(),
-    matchSource: z.enum(["remembered", "rememberedVariant", "ai"]).nullable().optional(),
+    matchSource: z.enum(["remembered", "rememberedVariant", "ai", "catalog"]).nullable().optional(),
     aiMatchedProductId: z.string().nullable().optional(),
     aiMatchedProductName: z.string().nullable().optional(),
     aiMatchUnavailable: z.boolean().optional(),
+    aiMatchSource: z.enum(["ai", "catalog"]).nullable().optional(),
     promotionDescription: z.string().nullable(),
     startsAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
     endsAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
@@ -50,11 +56,11 @@ const progressSchema = z.object({
         startedAt: z.number().nullable(),
         finishedAt: z.number().nullable(),
         detail: z.string(),
-    })).min(3).max(4),
+    })).min(1).max(4),
     events: z.array(z.string()).max(30),
 })
 type LeafletProgress = z.infer<typeof progressSchema>
-const modelNames = ["gemini-flash-lite-latest", "gemini-3.1-flash-lite", "gemini-3.6-flash"]
+const freeModelNames = ["gemini-flash-lite-latest", "gemini-3.1-flash-lite", "gemini-3.6-flash"]
 const modelStatus = {waiting: "Oczekuje", running: "W trakcie", success: "Zakończono", failed: "Błąd", skipped: "Nie uruchomiono"} as const
 
 export type LeafletOffer = z.infer<typeof offerSchema>
@@ -76,6 +82,7 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
     const [store, setStore] = useState<string>(stores[0])
     const [jobId, setJobId] = useState<string | null>(null)
     const [jobStatus, setJobStatus] = useState<string | null>(null)
+    const [analysisMode, setAnalysisMode] = useState<"free" | "paid">("free")
     const [resumeExpiresAt, setResumeExpiresAt] = useState<number | null>(null)
     const [resumeBusy, setResumeBusy] = useState(false)
     const [cancelBusy, setCancelBusy] = useState(false)
@@ -134,6 +141,7 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
             const job = response.job
             setError(null)
             setJobStatus(job.status)
+            setAnalysisMode(job.analysisMode === "paid" ? "paid" : "free")
             setResumeExpiresAt(job.resumeExpiresAt ?? null)
             if (job.progressJson) {
                 try {
@@ -232,7 +240,7 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
         } finally { setResumeBusy(false) }
     }
 
-    async function startAnalysis() {
+    async function startAnalysis(mode: "free" | "paid") {
         if (!pdf || busy || jobId) return
         if (!pdf.name.toLowerCase().endsWith(".pdf") || pdf.size <= 0 || pdf.size > MAX_LEAFLET_BYTES) {
             setError("Wybierz plik PDF o rozmiarze maksymalnie 45 MiB.")
@@ -242,11 +250,11 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
             setError("Nazwa pliku PDF może mieć maksymalnie 200 znaków.")
             return
         }
-        setBusy(true); setError(null); setResult(null); setProgress(null)
+        setAnalysisMode(mode); setBusy(true); setError(null); setResult(null); setProgress(null)
         let preparedId: string | null = null
         let uploadCompleted = false
         try {
-            const {id, uploadUrl} = await createLeafletUploadAction(pdf.name, pdf.size, store)
+            const {id, uploadUrl} = await createLeafletUploadAction(pdf.name, pdf.size, store, mode)
             preparedId = id
             localStorage.setItem("gotujto-leaflet-job", id)
             setJobId(id); setJobStatus("uploading")
@@ -374,16 +382,18 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
                     <input type="file" accept="application/pdf,.pdf" disabled={!!ignoreBusy} onChange={e => setPdf(e.target.files?.[0] || null)} className="sr-only" />
                 </label>
                 <div className="flex flex-wrap items-center gap-3">
-                    <Button type="button" disabled={!pdf || busy || !!jobId || !!ignoreBusy || matchBusy} onClick={startAnalysis}>{busy ? "Przesyłanie..." : "Analizuj gazetkę"}</Button>
+                    <Button type="button" disabled={!pdf || busy || !!jobId || !!ignoreBusy || matchBusy} onClick={() => startAnalysis("free")}>{busy && analysisMode === "free" ? "Przesyłanie..." : "Analizuj gazetkę"}</Button>
+                    <Button type="button" variant="outline" disabled={!pdf || busy || !!jobId || !!ignoreBusy || matchBusy} onClick={() => startAnalysis("paid")}>{busy && analysisMode === "paid" ? "Przesyłanie..." : "Analizuj gazetkę +"}</Button>
                     {jobId && jobStatus !== "failed" && <p className="text-sm text-muted-foreground">{jobStatus === "uploading" ? "Przesyłanie PDF do R2... Nie zamykaj strony przed zakończeniem przesyłania." : (jobStatus === "processing" ? "Analiza w toku..." : "Zadanie oczekuje...") + " Możesz wrócić na tym urządzeniu."}</p>}
                     {jobId && jobStatus !== "failed" && <Button type="button" variant="outline" disabled={cancelBusy || busy} onClick={cancelAnalysis}>{cancelBusy ? "Zatrzymywanie..." : "Zatrzymaj analizę"}</Button>}
                 </div>
+                <p className="text-xs text-muted-foreground">Analiza + używa płatnego Gemini 3.8 Flash. Każda część gazetki jest osobnym zapytaniem i może zostać rozliczona.</p>
                 {jobId && jobStatus !== "failed" && <p className="text-xs text-muted-foreground">Zatrzymanie usuwa nieukończoną analizę i zapisany postęp. Zapytanie już wysłane do Gemini może zostać rozliczone.</p>}
                 {jobStatus === "cancelled" && <p role="status" className="text-sm text-muted-foreground">Analiza zatrzymana. Wysłane wcześniej zapytanie do Gemini może zostać rozliczone.</p>}
                 {jobId && jobStatus === "failed" && resumeExpiresAt !== null && <div className="space-y-2 rounded-lg border p-3">
                     <p className="text-sm text-muted-foreground">{now < resumeExpiresAt ? "PDF i wyniki ukończonych części zostaną zachowane przez 24 godziny od błędu. Ponowienie rozpocznie się od nieudanej części." : "Czas na ponowienie analizy minął."}</p>
                     <div className="flex flex-wrap gap-2">
-                        {now < resumeExpiresAt && <Button type="button" disabled={resumeBusy} onClick={resumeAnalysis}>{resumeBusy ? "Przetwarzanie..." : "Ponów analizę"}</Button>}
+                        {now < resumeExpiresAt && <Button type="button" disabled={resumeBusy} onClick={resumeAnalysis}>{resumeBusy ? "Przetwarzanie..." : analysisMode === "paid" ? "Ponów analizę + (płatna)" : "Ponów analizę"}</Button>}
                         <Button type="button" variant="outline" disabled={resumeBusy} onClick={discardAnalysis}>Odrzuć zapisany postęp</Button>
                     </div>
                 </div>}
@@ -413,12 +423,12 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
                 <summary className="cursor-pointer font-medium">Logi</summary>
                 <p className="mt-2 text-muted-foreground">Etap: {jobStatus === "cancelled" ? "analiza zatrzymana" : progress?.stage ?? (busy ? "przesyłanie pliku" : jobId ? "oczekiwanie na uruchomienie" : "brak danych o przebiegu")}</p>
                 <ol className="mt-3 space-y-2">
-                    {modelNames.map((name, index) => {
+                    {(progress?.models.map(entry => entry.model) ?? (analysisMode === "paid" ? ["gemini-3.8-flash"] : freeModelNames)).map((name, index) => {
                         const entry = progress?.models[index]
                         const elapsed = entry?.startedAt != null ? Math.max(0, Math.floor(((entry.finishedAt ?? now) - entry.startedAt) / 1000)) : null
                         return <li key={index} className="rounded-lg border px-3 py-2">
                             <div className="flex flex-wrap items-center justify-between gap-2">
-                                <span className="font-medium">{index + 1}. {name} (darmowy)</span>
+                                <span className="font-medium">{index + 1}. {name} ({analysisMode === "paid" ? "płatny" : "darmowy"})</span>
                                 <span>{entry ? modelStatus[entry.status] : jobId || busy ? "Oczekuje" : "Brak danych"}{elapsed !== null ? ` · ${elapsed} s` : ""}</span>
                             </div>
                             {entry?.detail && <p className="mt-1 break-words text-xs text-muted-foreground">{entry.detail}</p>}
@@ -500,15 +510,17 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
                             <div className={"min-w-0 rounded-xl border p-3 " + (offer.matchedProductName ? "border-lime-500/40 bg-lime-500/5" : "bg-background")}>
                                 <p className="flex items-center gap-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
                                     {offer.matchSource?.startsWith("remembered") ? <Check className="size-3.5 text-lime-500" /> : <Sparkles className="size-3.5 text-lime-500" />}
-                                    {offer.matchSource === "rememberedVariant" ? "Zapamiętany wariant" : offer.matchSource === "remembered" ? "Zapamiętane dopasowanie" : "Propozycja AI"}
+                                    {offer.matchSource === "rememberedVariant" ? "Zapamiętany wariant" : offer.matchSource === "remembered" ? "Zapamiętane dopasowanie" : offer.matchSource === "catalog" ? "Dopasowanie z katalogu" : "Propozycja AI"}
                                 </p>
-                                <p className="mt-1 break-words font-semibold">{offer.matchedProductName || "Brak pewnego dopasowania"}</p>
+                                <p className="mt-1 break-words font-semibold">{offer.matchedGroupName ? "Grupa: " + offer.matchedGroupName : offer.matchedProductName || "Brak pewnego dopasowania"}</p>
                             </div>
                         </div>
                         {offer.matchUnavailable && <p className="text-sm text-orange-500">Propozycji nie ma w aktualnej bazie. Wybierz produkt ręcznie w następnym formularzu.</p>}
-                        {!offer.matchedProductId && !offer.matchUnavailable && <p className="text-sm text-orange-500">Zaznacz ofertę i wybierz produkt w następnym formularzu.</p>}
+                        {!offer.matchedProductId && !offer.matchedGroupId && !offer.matchUnavailable && <p className="text-sm text-orange-500">Zaznacz ofertę i wybierz produkt w następnym formularzu.</p>}
+                        {offer.groupRestricted && <p className="text-sm text-orange-500">Oferta może dotyczyć tylko wybranych produktów lub marek. Sprawdź gazetkę i wybierz właściwy produkt.</p>}
+                        {offer.category === "niepewne" && <p className="text-sm text-orange-500">Nie udało się jednoznacznie ustalić kategorii produktu. Sprawdź ofertę przed uwzględnieniem.</p>}
                         <label className="block text-xs font-medium text-muted-foreground">Popraw nazwę produktu z gazetki
-                            <input className="mt-1 w-full rounded-lg border bg-background p-2.5 text-sm text-foreground" value={offer.productName} onChange={e => editOffer(index, {productName: e.target.value, matchedProductId: null, matchedProductName: null, matchUnavailable: false, matchSource: null, aiMatchedProductId: null, aiMatchedProductName: null, aiMatchUnavailable: false})} />
+                            <input className="mt-1 w-full rounded-lg border bg-background p-2.5 text-sm text-foreground" value={offer.productName} onChange={e => editOffer(index, {productName: e.target.value, matchedProductId: null, matchedProductName: null, matchedGroupId: null, matchedGroupName: null, groupName: undefined, groupRestricted: false, matchUnavailable: false, matchSource: null, aiMatchedProductId: null, aiMatchedProductName: null, aiMatchUnavailable: false, aiMatchSource: null})} />
                         </label>
                         <div className="grid grid-cols-2 gap-3">
                             <label className="text-xs font-medium text-muted-foreground">Od

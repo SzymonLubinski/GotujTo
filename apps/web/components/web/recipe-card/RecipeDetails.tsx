@@ -69,6 +69,17 @@ export function RecipeDetails({result}: RecipeDetailsProps) {
 
         return storesByProductId;
     }, [deals]);
+    const dealConditionsByProductId = useMemo(() => {
+        const conditions = new Map<string, string[]>();
+        for (const deal of deals ?? []) {
+            if (!deal.promotionDescription) continue;
+            const text = `${deal.store}: ${deal.promotionDescription}`;
+            const current = conditions.get(deal.productId) ?? [];
+            if (!current.includes(text)) current.push(text);
+            conditions.set(deal.productId, current);
+        }
+        return conditions;
+    }, [deals]);
 
     if (!result) {
         return <div>Nie znaleziono przepisu.</div>;
@@ -239,6 +250,7 @@ export function RecipeDetails({result}: RecipeDetailsProps) {
                             <RecipeProducts
                                 ingredientGroups={ingredientGroups}
                                 dealStoresByProductId={dealStoresByProductId}
+                                dealConditionsByProductId={dealConditionsByProductId}
                                 unitSystem={unitSystem}
                             />
                         </CardContent>

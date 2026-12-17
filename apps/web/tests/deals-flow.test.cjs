@@ -19,7 +19,23 @@ const server = {query: identity, mutation: identity, internalMutation: identity,
 const v = new Proxy({}, {get: () => () => ({})});
 const stable = {stores: ["Lidl", "Biedronka"], customaryUnits: [], metricUnits: [], dietTypes: [], mealTypes: [], occasions: []};
 const expansion = load("lib/expandPromotionRelations.ts", {});
-const common = {"./_generated/server": server, "convex/values": {v, ConvexError: Error}, "../shared/data/stableData": stable, "./lib/requireAdmin": {requireAdmin() {}}, "./lib/expandPromotionRelations": expansion, "./_generated/api": {internal: {deals: {deleteExpired: "delete"}}}};
+const groupExpansion = load("lib/expandGroupDeals.ts", {});
+const common = {"./_generated/server": server, "convex/values": {v, ConvexError: Error}, "../shared/data/stableData": stable, "./lib/requireAdmin": {requireAdmin() {}}, "./lib/expandPromotionRelations": expansion, "./lib/expandGroupDeals": groupExpansion, "./_generated/api": {internal: {deals: {deleteExpired: "delete"}}}};
+
+test("woda, sól i pieprz nie są wliczane do liczby składników ani promocji", () => {
+  const {countDealIngredients, isBasicSeasoning} = load("lib/dealIngredientCounts.ts", {});
+  const ingredients = [
+    {productId: "water", substitutionGroup: 1, groupLevel: 0},
+    {productId: "salt", substitutionGroup: 2, groupLevel: 0},
+    {productId: "rice", substitutionGroup: 3, groupLevel: 0},
+  ];
+  const names = new Map([["water", "woda"], ["salt", "sól"], ["rice", "ryż"]]);
+  const result = countDealIngredients(ingredients, new Set(["water", "salt", "rice"]), names);
+  assert.equal(result.requiredGroups, 1);
+  assert.equal(result.matchedGroups, 1);
+  assert.deepEqual([...result.matchedIds], ["rice"]);
+  assert.equal(isBasicSeasoning("woda kokosowa"), false);
+});
 
 test("zapisuje promocję bez cen i pomija identyczny wpis", async () => {
   const {createDeals} = load("deals.ts", common);
@@ -64,12 +80,12 @@ test("feed liczy grupy i pokazuje wszystkie sklepy pasujących zamienników", as
       let conditions = {};
       const builder = {
         withIndex(_, callback) {
-          const index = {eq(key, value) {conditions[key] = value; return this;}, gt() {return this;}};
+          const index = {eq(key, value) {conditions[key] = value; return this;}, gt() {return this;}, gte() {return this;}};
           callback(index); return this;
         },
         filter() { return this; },
         async collect() {
-          const source = table === "deals" ? deals : table === "promotionProductRelations" ? [] : ingredients;
+          const source = table === "deals" ? deals : table === "promotionProductRelations" || table === "promotionGroupDeals" ? [] : ingredients;
           return source.filter(item => Object.entries(conditions).every(([key, value]) => item[key] === value));
         },
       };

@@ -85,6 +85,8 @@ export async function addDealsAction(value: DealsFormValues) {
         const data = parsed.data.deals.map(item => {
             return {
                 ...item,
+                productId: item.productId ? item.productId as Id<"products"> : undefined,
+                groupId: item.groupId ? item.groupId as Id<"promotionGroups"> : undefined,
                 promotionDescription:
                     item.promotionDescription?.trim() ||
                     undefined,
@@ -104,6 +106,11 @@ export async function addDealsAction(value: DealsFormValues) {
             error: "błąd w procesie dodania promocji",
         }
     }
+}
+
+export async function listPromotionGroupsAction() {
+    await requireAdminRequest();
+    return fetchQuery((api as any).promotionGroups.list, {adminSecret: getAdminSecret()}) as Promise<{id: string; name: string; productCount: number}[]>;
 }
 
 export async function listLeafletMatchesAction() {
@@ -141,11 +148,12 @@ export async function rememberLeafletProductAction(sourceName: string, productId
     return fetchMutation((api as any).leafletAliases.remember, {adminSecret: getAdminSecret(), sourceName, productId}) as Promise<{productName: string}>;
 }
 
-export async function createLeafletUploadAction(fileName: string, size: number, store: string) {
+export async function createLeafletUploadAction(fileName: string, size: number, store: string, analysisMode: "free" | "paid" = "free") {
     await requireAdminRequest();
+    if (analysisMode !== "free" && analysisMode !== "paid") throw new Error("Nieprawidłowy tryb analizy.");
     const {prepareLeafletR2} = await import("@/lib/cloud/leafletR2");
     const {r2File, uploadUrl} = await prepareLeafletR2(fileName, size);
-    const id = await fetchMutation((api as any).leafletGemini.prepareR2, {adminSecret: getAdminSecret(), fileName, store, r2File});
+    const id = await fetchMutation((api as any).leafletGemini.prepareR2, {adminSecret: getAdminSecret(), fileName, store, r2File, analysisMode});
     return {id: id as string, uploadUrl};
 }
 
@@ -156,7 +164,7 @@ export async function startLeafletAnalysisAction(id: string) {
 
 export async function getLeafletAnalysisAction(id: string) {
     await requireAdminRequest();
-    return fetchQuery((api as any).leafletGemini.get, {adminSecret: getAdminSecret(), id}) as Promise<{status: "uploading" | "queued" | "processing" | "complete" | "failed" | "cancelled"; resultJson?: string; error?: string; progressJson?: string; resumeExpiresAt?: number} | null>;
+    return fetchQuery((api as any).leafletGemini.get, {adminSecret: getAdminSecret(), id}) as Promise<{status: "uploading" | "queued" | "processing" | "complete" | "failed" | "cancelled"; analysisMode?: "free" | "paid"; resultJson?: string; error?: string; progressJson?: string; resumeExpiresAt?: number} | null>;
 }
 
 export async function cancelLeafletAnalysisAction(id: string) {

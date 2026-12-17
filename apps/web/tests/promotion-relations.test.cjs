@@ -19,12 +19,13 @@ const server = {query: identity, mutation: identity, internalMutation: identity,
 const v = new Proxy({}, {get: () => () => ({})});
 const stable = {stores: ["Lidl", "Biedronka"], customaryUnits: [], metricUnits: [], dietTypes: [], mealTypes: [], occasions: []};
 const expansion = load("lib/expandPromotionRelations.ts", {});
+const groupExpansion = load("lib/expandGroupDeals.ts", {});
 const common = {"./_generated/server": server, "convex/values": {v, ConvexError: Error}, "../shared/data/stableData": stable,
   "./lib/requireAdmin": {requireAdmin: value => { if (value !== "admin") throw new Error("denied"); }},
-  "./lib/expandPromotionRelations": expansion, "./_generated/api": {internal: {deals: {deleteExpired: "delete"}}}};
+  "./lib/expandPromotionRelations": expansion, "./lib/expandGroupDeals": groupExpansion, "./_generated/api": {internal: {deals: {deleteExpired: "delete"}}}};
 
-function makeDb({products = [], deals = [], relations = [], ingredients = [], recipes = []} = {}) {
-  const tables = {products, deals, promotionProductRelations: relations, ingredients, recipes};
+function makeDb({products = [], deals = [], relations = [], ingredients = [], recipes = [], promotionGroupDeals = [], promotionGroups = []} = {}) {
+  const tables = {products, deals, promotionProductRelations: relations, ingredients, recipes, promotionGroupDeals, promotionGroups};
   return {
     tables,
     get: async id => Object.values(tables).flat().find(item => item._id === id) ?? null,
@@ -34,7 +35,7 @@ function makeDb({products = [], deals = [], relations = [], ingredients = [], re
       const equals = {}; const greater = {};
       return {
         withIndex(_, callback) {
-          if (callback) callback({eq(key, value) { equals[key] = value; return this; }, gt(key, value) { greater[key] = value; return this; }});
+          if (callback) callback({eq(key, value) { equals[key] = value; return this; }, gt(key, value) { greater[key] = value; return this; }, gte(key, value) { greater[key] = value - 1; return this; }});
           return this;
         },
         filter() { return this; },
@@ -88,5 +89,64 @@ test("przeterminowana i przyszła oferta nie stają się aktywną promocją powi
   const db = makeDb({deals, relations});
   const {getDealsByStore} = load("deals.ts", common);
   assert.deepEqual(await getDealsByStore.handler({db}, {stores: ["Lidl"]}), []);
+});
+
+test("jedna promocja grupowa obejmuje produkty, sklepy i warunki bez podwójnego liczenia zamienników", async () => {
+  const now = Date.now();
+  const products = [{_id: "rice", name: "ryż biały"}, {_id: "basmati", name: "ryż basmati"}, {_id: "salt", name: "sól"}];
+  const promotionGroups = [{_id: "rice-group", name: "ryże", productIds: ["rice", "basmati"]}];
+  const promotionGroupDeals = [{_id: "group-deal", groupId: "rice-group", store: "Lidl", startsAt: now - 1000, endsAt: now + 100000, promotionDescription: "Druga sztuka -40%"}];
+  const ingredients = [
+    {recipeId: "recipe", productId: "rice", substitutionGroup: 1, groupLevel: 0, requiredIngredientGroups: 2},
+    {recipeId: "recipe", productId: "basmati", substitutionGroup: 1, groupLevel: 1, requiredIngredientGroups: 2},
+    {recipeId: "recipe", productId: "salt", substitutionGroup: 2, groupLevel: 0, requiredIngredientGroups: 2},
+  ];
+  const db = makeDb({products, promotionGroups, promotionGroupDeals, ingredients, recipes: [{_id: "recipe", images: []}]});
+  const {getDealsByStore} = load("deals.ts", common);
+  const matches = await getDealsByStore.handler({db}, {stores: ["Lidl"]});
+  assert.deepEqual(new Set(matches.map(item => item.productId)), new Set(["rice", "basmati"]));
+  assert.ok(matches.every(item => item.store === "Lidl" && item.promotionDescription === "Druga sztuka -40%"));
+  const counts = load("lib/dealIngredientCounts.ts", {});
+  const {getRecipesByDeals} = load("recipes.ts", {...common, "convex/server": {paginationOptsValidator: {}}, "convex-helpers/server/filter": {filter: () => {}}, "./lib/dealIngredientCounts": counts});
+  const [result] = await getRecipesByDeals.handler({db, storage: {getUrl: async () => null}}, {stores: ["Lidl"], asOf: now});
+  assert.equal(result.dealIngredientCount, 1);
+  assert.equal(result.requiredGroups, 1);
+  assert.deepEqual(result.dealStores, ["Lidl"]);
+  assert.equal(db.tables.promotionGroupDeals.length, 1);
+});
+
+test("utworzenie grup korzysta z produktów bieżącej bazy i nie nadpisuje istniejących grup", async () => {
+  const {seedInitialGroups} = load("promotionGroups.ts", common);
+  const products = JSON.parse(fs.readFileSync(path.join(__dirname, "../../../packages/convex/products-catalog.json"), "utf8"));
+  const db = makeDb({products});
+  const first = await seedInitialGroups.handler({db}, {});
+  assert.deepEqual(first, {ok: true, added: ["kasze", "ryże", "makarony"], existing: 0});
+  const rice = db.tables.promotionGroups.find(group => group.name === "ryże");
+  assert.ok(rice.productIds.includes(products.find(product => product.name === "ryż basmati")._id));
+  assert.ok(!rice.productIds.includes(products.find(product => product.name === "mąka ryżowa")._id));
+  assert.deepEqual(await seedInitialGroups.handler({db}, {}), {ok: true, added: [], existing: 3});
+});
+
+test("utworzenie grup nie zapisuje danych, gdy brakuje produktu", async () => {
+  const {seedInitialGroups} = load("promotionGroups.ts", common);
+  const db = makeDb({products: []});
+  const result = await seedInitialGroups.handler({db}, {});
+  assert.equal(result.ok, false);
+  assert.ok(result.invalidProducts.some(product => product.name === "kasza gryczana"));
+  assert.equal(db.tables.promotionGroups.length, 0);
+});
+
+test("zapisuje jedną promocję dla grupy i pomija duplikat", async () => {
+  const {createDeals} = load("deals.ts", common);
+  const db = makeDb({products: [{_id: "rice", name: "ryż biały"}], promotionGroups: [{_id: "group", name: "ryże", productIds: ["rice"]}]});
+  const scheduled = [];
+  const ctx = {db, scheduler: {runAt: async (...args) => scheduled.push(args)}};
+  const groupDeal = {groupId: "group", store: "Lidl", startsAt: 1, endsAt: 2, promotionDescription: "Druga sztuka -40%"};
+  assert.deepEqual(await createDeals.handler(ctx, {adminSecret: "admin", deals: [groupDeal, groupDeal]}), {inserted: 1, skipped: 1});
+  assert.equal(db.tables.promotionGroupDeals.length, 1);
+  assert.equal(db.tables.promotionGroupDeals[0].promotionDescription, "Druga sztuka -40%");
+  assert.equal(scheduled.length, 1);
+  await assert.rejects(() => createDeals.handler(ctx, {adminSecret: "admin", deals: [{...groupDeal, productId: "rice"}]}));
+  await assert.rejects(() => createDeals.handler(ctx, {adminSecret: "admin", deals: [{...groupDeal, groupId: "missing"}]}));
 });
 

@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { Controller, FormProvider, useFieldArray, useForm, useFormContext, useWatch } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { ChevronDown, Plus, Trash2 } from "lucide-react"
@@ -12,7 +12,7 @@ import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/
 import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import ProductInputController from "@/components/controllers/ProductInputController";
-import {addDealsAction, rememberLeafletProductAction} from "@/app/actions";
+import {addDealsAction, listPromotionGroupsAction, rememberLeafletProductAction} from "@/app/actions";
 import LeafletImport, {type LeafletOffer, type LeafletResult} from "./LeafletImport"
 import {stores} from "@gotujto/shared/data/stableData"
 
@@ -30,6 +30,7 @@ function createInitialDeal(): DealsFormValues["deals"][number] {
 
     return {
         productId: "" as Id<"products">,
+        groupId: "",
         store: "Lidl",
         promotionDescription: "",
         startsAt: toDateTimeLocalValue(startsAt),
@@ -60,6 +61,14 @@ export default function DealsForm() {
     const [bulkStore, setBulkStore] = useState<DealsFormValues["deals"][number]["store"] | "">("")
     const [expandedDeals, setExpandedDeals] = useState<Record<string, boolean>>({})
     const [productLabels, setProductLabels] = useState<Record<string, string>>({})
+    const [groups, setGroups] = useState<{id: string; name: string; productCount: number}[]>([])
+    const [groupsError, setGroupsError] = useState(false)
+
+    useEffect(() => {
+        let active = true
+        listPromotionGroupsAction().then(result => { if (active) setGroups(result) }).catch(() => { if (active) setGroupsError(true) })
+        return () => { active = false }
+    }, [])
 
     const form = useForm<DealsFormValues>({
         resolver: zodResolver(dealsFormSchema),
@@ -105,7 +114,7 @@ export default function DealsForm() {
         setSavingMatch(rowId)
         setMatchMessages(previous => ({...previous, [rowId]: undefined}))
         try {
-            const saved = await rememberLeafletProductAction(sourceName, productId)
+            const saved = await rememberLeafletProductAction(sourceName, productId as Id<"products">)
             setMatchMessages(previous => ({...previous, [rowId]: {ok: true, message: "Zapamiętano: " + sourceName + " → " + saved.productName}}))
         } catch {
             setMatchMessages(previous => ({...previous, [rowId]: {ok: false, message: "Nie udało się zapamiętać dopasowania. Sprawdź, czy produkt istnieje."}}))
@@ -117,6 +126,7 @@ export default function DealsForm() {
     function importOffers(result: LeafletResult, offers: LeafletOffer[]) {
         const imported = offers.map(offer => ({
             productId: (!offer.matchUnavailable && offer.matchedProductId || "") as Id<"products">,
+            groupId: offer.matchedGroupId ?? "",
             store: result.store,
             promotionDescription: offer.promotionDescription ?? "",
             startsAt: offer.startsAt ? `${offer.startsAt}T00:00` : "",
@@ -169,7 +179,9 @@ export default function DealsForm() {
                             const expanded = expandedDeals[deal.id] ?? needsAttention[index]
                             const detailsId = `deal-details-${deal.id}`
                             const sourceName = sourceOffers[index]?.originalProductName ?? sourceOffers[index]?.productName
-                            const productName = watchedDeals[index]?.productId ? (productLabels[deal.id] || sourceOffers[index]?.matchedProductName) : undefined
+                            const productName = watchedDeals[index]?.groupId
+                                ? groups.find(group => group.id === watchedDeals[index]?.groupId)?.name ?? sourceOffers[index]?.matchedGroupName
+                                : watchedDeals[index]?.productId ? (productLabels[deal.id] || sourceOffers[index]?.matchedProductName) : undefined
                             return (
                             <Card key={deal.id} size={expanded ? "default" : "sm"}>
                                 <CardHeader className="flex flex-row items-start justify-between gap-4">
@@ -187,7 +199,8 @@ export default function DealsForm() {
                                         {expanded && <>
                                         {sourceOffers[index]?.warnings?.map((warning, warningIndex) => <p key={warningIndex} className="text-sm text-orange-400">{warning}</p>)}
                                         <CardDescription>{sourceOffers[index] ? "Oryginalna nazwa z gazetki, str. " + sourceOffers[index]?.page + ": " + (sourceOffers[index]?.originalProductName ?? sourceOffers[index]?.productName) + (sourceOffers[index]?.unit ? " (" + sourceOffers[index]?.unit + ")" : "") : "Wybierz produkt i uzupełnij dane promocji."}</CardDescription>
-                                        {sourceOffers[index] && <p className="text-sm"><span className="font-medium">{sourceOffers[index]?.matchSource === "rememberedVariant" ? "Zapamiętany wariant: " : sourceOffers[index]?.matchSource === "remembered" ? "Zapamiętane dopasowanie: " : sourceOffers[index]?.matchSource === "ai" ? "Propozycja AI: " : "Wybrany produkt: "}</span>{sourceOffers[index]?.matchedProductName || "brak pewnego dopasowania"}</p>}
+                                        {sourceOffers[index] && <p className="text-sm"><span className="font-medium">{sourceOffers[index]?.matchedGroupName ? "Grupa: " : sourceOffers[index]?.matchSource === "rememberedVariant" ? "Zapamiętany wariant: " : sourceOffers[index]?.matchSource === "remembered" ? "Zapamiętane dopasowanie: " : sourceOffers[index]?.matchSource === "ai" ? "Propozycja AI: " : sourceOffers[index]?.matchSource === "catalog" ? "Dopasowanie z katalogu: " : "Wybrany produkt: "}</span>{sourceOffers[index]?.matchedGroupName || sourceOffers[index]?.matchedProductName || "brak pewnego dopasowania"}</p>}
+                                        {sourceOffers[index]?.groupRestricted && <p className="text-sm text-orange-400">Oferta ograniczona do wybranych produktów lub marek — sprawdź gazetkę i wybierz właściwy produkt.</p>}
                                         {sourceOffers[index]?.matchUnavailable && <p className="text-sm text-orange-400">Propozycja nie jest dostępna w aktualnej bazie — wybierz produkt ręcznie.</p>}
                                         </>}
                                     </div>
@@ -204,6 +217,17 @@ export default function DealsForm() {
                                 <CardContent id={detailsId} hidden={!expanded}>
                                     <FieldGroup>
                                         <div className="grid gap-4 sm:grid-cols-2">
+                                            <label className="space-y-2 text-sm font-medium">Zakres promocji
+                                                <select className="min-h-10 w-full rounded-md border bg-background px-3" value={watchedDeals[index]?.groupId ?? ""} onChange={event => {
+                                                    form.setValue(`deals.${index}.groupId`, event.target.value, {shouldDirty: true, shouldValidate: true})
+                                                    if (event.target.value) form.setValue(`deals.${index}.productId`, "", {shouldDirty: true, shouldValidate: true})
+                                                }}>
+                                                    <option value="">Pojedynczy produkt</option>
+                                                    {!sourceOffers[index]?.groupRestricted && groups.filter(group => group.productCount > 0).map(group => <option key={group.id} value={group.id}>{group.name}</option>)}
+                                                </select>
+                                                {groupsError && <span className="block text-orange-500">Nie udało się pobrać grup produktów.</span>}
+                                            </label>
+                                            {!watchedDeals[index]?.groupId &&
                                             <ProductInputController name={`deals.${index}.productId`}
                                                                     label="Produkt"
                                                                     initialProductName={sourceOffers[index]?.matchedProductName || sourceOffers[index]?.productName}
@@ -215,13 +239,13 @@ export default function DealsForm() {
                                                                             ? {...offer, matchedProductId: productId, matchedProductName: productName, matchUnavailable: false, matchSource: null}
                                                                             : offer))
                                                                     }}
-                                            />
+                                            />}
                                             <InputController name={`deals.${index}.store` as const}
                                                              label="Sklep"
                                                              placeholder="np. Lidl"
                                             />
                                         </div>
-                                        {sourceOffers[index] && <div className="space-y-1">
+                                        {sourceOffers[index] && !watchedDeals[index]?.groupId && <div className="space-y-1">
                                             <Button type="button" variant="outline" disabled={savingMatch !== null} onClick={() => rememberMatch(index, deal.id)}>
                                                 {savingMatch === deal.id ? "Zapisywanie..." : "Zapamiętaj to dopasowanie"}
                                             </Button>

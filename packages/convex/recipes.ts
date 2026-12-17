@@ -15,6 +15,7 @@ import {requireAdmin} from "./lib/requireAdmin";
 import {internal} from "./_generated/api";
 import {countDealIngredients, isBasicSeasoning} from "./lib/dealIngredientCounts";
 import {expandPromotionRelations} from "./lib/expandPromotionRelations";
+import {expandGroupDeals} from "./lib/expandGroupDeals";
 
 const DEFAULT_DEALS_LIMIT = 30;
 const MAX_DEALS_LIMIT = 30;
@@ -911,7 +912,13 @@ export const getRecipesByDeals = query({
             )
         ).flat();
 
-        const applicableDeals = await expandPromotionRelations(ctx, deals);
+        const groupDeals = (await Promise.all(selectedStores.map(store => ctx.db.query("promotionGroupDeals")
+            .withIndex("by_store_endsAt", index => index.eq("store", store).gt("endsAt", asOf))
+            .filter(query => query.lte(query.field("startsAt"), asOf)).collect()))).flat();
+        const applicableDeals = [
+            ...await expandPromotionRelations(ctx, deals),
+            ...await expandPromotionRelations(ctx, await expandGroupDeals(ctx, groupDeals)),
+        ];
         const productIds = [...new Set(applicableDeals.map(deal => deal.productId))];
         const products = await Promise.all(productIds.map(id => ctx.db.get(id)));
         const names = new Map(products.flatMap(product => product ? [[product._id, product.name] as const] : []));

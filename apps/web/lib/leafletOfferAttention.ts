@@ -1,5 +1,8 @@
 type OfferForAttention = {
     matchedProductId?: string | null
+    matchedGroupId?: string | null
+    groupRestricted?: boolean
+    category?: string
     matchUnavailable?: boolean
     startsAt?: string | null
     endsAt?: string | null
@@ -15,7 +18,8 @@ function isValidDate(value: string | null | undefined): value is string {
 /** Use the same requirements as the form that receives the imported offers. */
 export function getLeafletOfferAttention(offer: OfferForAttention): string[] {
     const issues: string[] = []
-    if (!offer.matchedProductId?.trim() || offer.matchUnavailable) issues.push("Brak dostępnego dopasowania produktu")
+    if (offer.category === "niepewne") issues.push("Niepewna kategoria produktu")
+    if ((!offer.matchedProductId?.trim() && !offer.matchedGroupId?.trim()) || offer.matchUnavailable || offer.groupRestricted) issues.push("Brak dostępnego dopasowania produktu lub grupy")
     if (!isValidDate(offer.startsAt)) issues.push("Brak lub nieprawidłowa data rozpoczęcia")
     if (!isValidDate(offer.endsAt)) issues.push("Brak lub nieprawidłowa data zakończenia")
     if (isValidDate(offer.startsAt) && isValidDate(offer.endsAt) && offer.endsAt < offer.startsAt) {
@@ -26,7 +30,7 @@ export function getLeafletOfferAttention(offer: OfferForAttention): string[] {
 }
 
 export function hasAvailableLeafletMatch(offer: OfferForAttention): boolean {
-    return !!offer.matchedProductId?.trim() && !offer.matchUnavailable
+    return !!(offer.matchedProductId?.trim() || offer.matchedGroupId?.trim()) && !offer.matchUnavailable && !offer.groupRestricted && offer.category !== "niepewne"
 }
 
 /** Update automatic selection without overriding a checkbox the user changed. */
