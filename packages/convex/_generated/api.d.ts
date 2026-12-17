@@ -20,6 +20,7 @@ import type * as http from "../http.js";
 import type * as indexNow from "../indexNow.js";
 import type * as leafletAliases from "../leafletAliases.js";
 import type * as leafletAnalyze from "../leafletAnalyze.js";
+import type * as leafletFeedback from "../leafletFeedback.js";
 import type * as leafletGemini from "../leafletGemini.js";
 import type * as leafletIgnored from "../leafletIgnored.js";
 import type * as legal from "../legal.js";
@@ -66,6 +67,7 @@ declare const fullApi: ApiFromModules<{
   indexNow: typeof indexNow;
   leafletAliases: typeof leafletAliases;
   leafletAnalyze: typeof leafletAnalyze;
+  leafletFeedback: typeof leafletFeedback;
   leafletGemini: typeof leafletGemini;
   leafletIgnored: typeof leafletIgnored;
   legal: typeof legal;

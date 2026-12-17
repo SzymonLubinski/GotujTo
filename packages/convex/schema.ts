@@ -62,6 +62,7 @@ export default defineSchema({
         lowerBy: v.optional(v.number()),
         regularPrice: v.optional(v.number()),
         promotionDescription: v.optional(v.string()),
+        sourceProductName: v.optional(v.string()),
         startsAt: v.number(),
         endsAt: v.number(),
     }).index('by_store', ['store'])
@@ -82,6 +83,7 @@ export default defineSchema({
         groupId: v.id("promotionGroups"),
         store: v.union(...stores.map((store) => v.literal(store))),
         promotionDescription: v.optional(v.string()),
+        sourceProductName: v.optional(v.string()),
         startsAt: v.number(),
         endsAt: v.number(),
     }).index("by_store_endsAt", ["store", "endsAt"]),
@@ -124,6 +126,18 @@ export default defineSchema({
     leafletAnalysisCancellations: defineTable({
         jobId: v.id("leafletAnalysisJobs"),
     }).index("by_job", ["jobId"]),
+
+    leafletFeedback: defineTable({
+        source: v.union(v.literal("ai"), v.literal("user")),
+        kind: v.string(),
+        detail: v.string(),
+        sourceName: v.optional(v.string()),
+        store: v.optional(v.string()),
+        page: v.optional(v.number()),
+        jobId: v.optional(v.id("leafletAnalysisJobs")),
+        eventId: v.optional(v.string()),
+        createdAt: v.number(),
+    }).index("by_createdAt", ["createdAt"]).index("by_job", ["jobId"]).index("by_eventId", ["eventId"]),
 
     contactRateLimits: defineTable({
         // HMAC adresu IP. Nie zapisujemy surowego adresu IP ani e-maila.

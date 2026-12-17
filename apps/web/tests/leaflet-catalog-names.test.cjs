@@ -41,3 +41,32 @@ test("dopasowuje liczbę mnogą i schab bez kości tylko do jednoznacznego produ
   const ambiguous = exported.indexCatalogNames([{_id: "a", name: "pomidor"}, {_id: "b", name: "pomidora"}]);
   assert.equal(exported.catalogProductIdForOffer("Pomidory", ambiguous), null);
 });
+
+test("dopasowuje ryby do najdokładniejszej bezpiecznej pozycji z katalogu", () => {
+  const index = exported.indexCatalogNames([
+    {_id: "white", name: "filety z białej ryby"},
+    {_id: "fillet", name: "filet rybny"},
+    {_id: "cod", name: "dorsz"},
+    {_id: "salmon", name: "łosoś"},
+  ]);
+  assert.equal(exported.catalogProductIdForOffer("Filet z halibuta", index), "white");
+  assert.equal(exported.catalogProductIdForOffer("Filety z halibuta 500 g", index), "white");
+  assert.equal(exported.catalogProductIdForOffer("Filet z dorsza", index), "cod");
+  assert.equal(exported.catalogProductIdForOffer("Filet z łososia", index), "salmon");
+  assert.equal(exported.catalogProductIdForOffer("Halibut", index), null);
+  assert.equal(exported.catalogProductIdForOffer("Filet z halibuta wędzony", index), null);
+  assert.equal(exported.catalogProductIdForOffer("Filet z dorsza w marynacie", index), null);
+  assert.equal(exported.catalogProductIdForOffer("Filet z dorsza w panierce", index), null);
+  assert.equal(exported.catalogProductIdForOffer("Filet z halibuta i dorsza", index), null);
+  const genericOnly = exported.indexCatalogNames([{_id: "fillet", name: "filet rybny"}]);
+  assert.equal(exported.catalogProductIdForOffer("Filet z halibuta", genericOnly), "fillet");
+});
+
+test("potwierdza tylko jawnie pełne grupy bez dodatkowych ograniczeń", () => {
+  const groups = ["ryże", "makarony", "kasze"];
+  assert.equal(exported.isUnrestrictedGroupOffer("Wszystkie ryże i makarony", "ryże", groups), true);
+  assert.equal(exported.isUnrestrictedGroupOffer("Wszystkie ryże i makarony", "makarony", groups), true);
+  assert.equal(exported.isUnrestrictedGroupOffer("Wszystkie makarony bezglutenowe", "makarony", groups), false);
+  assert.equal(exported.isUnrestrictedGroupOffer("Wybrane makarony", "makarony", groups), false);
+  assert.equal(exported.isUnrestrictedGroupOffer("Wszystkie makarony marki X", "makarony", groups), false);
+});

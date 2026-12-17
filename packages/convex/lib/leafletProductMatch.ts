@@ -11,6 +11,23 @@ export function normalizeLeafletNameVariant(name: string) {
   }).replace(/\s+/g, " ").trim();
 }
 
+/** Verify only a complete, explicitly named group list without extra restrictions. */
+export function isUnrestrictedGroupOffer(name: unknown, selectedGroup: string, knownGroups: readonly string[]) {
+  if (typeof name !== "string") return false;
+  let remainder = normalizeLeafletNameVariant(name);
+  let selectedFound = false;
+  for (const group of [...knownGroups].sort((a, b) => b.length - a.length)) {
+    const normalized = normalizeLeafletProductName(group);
+    if (!normalized) continue;
+    const escaped = normalized.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const pattern = new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, "gu");
+    if (!pattern.test(remainder)) continue;
+    if (normalized === normalizeLeafletProductName(selectedGroup)) selectedFound = true;
+    remainder = remainder.replace(pattern, " ");
+  }
+  return selectedFound && /^wszystkie(?:\s+(?:i|oraz))*\s*$/u.test(remainder.replace(/\s+/g, " ").trim());
+}
+
 // Match only unambiguous catalog names; model output never supplies database IDs.
 export function indexCatalogNames(products: readonly {_id: string; name: string}[]) {
   const index = new Map<string, string | null>();
@@ -25,6 +42,28 @@ export function catalogProductIdForName(name: unknown, index: ReadonlyMap<string
   return typeof name === "string" ? index.get(normalizeLeafletProductName(name)) ?? null : null;
 }
 
+// Only infer a general fish ingredient when the offer explicitly names an unprocessed fillet.
+function catalogFishFilletId(name: string, index: ReadonlyMap<string, string | null>) {
+  if (!/(?:^|[^\p{L}\p{N}])filet\p{L}*(?=$|[^\p{L}\p{N}])/u.test(name) ||
+      /(?:^|[^\p{L}\p{N}])(?:wędzon\p{L}*|wedzon\p{L}*|panierowan\p{L}*|marynowan\p{L}*|przyprawion\p{L}*|smażon\p{L}*|smazon\p{L}*|gotow\p{L}*|w\s+(?:sosie|marynacie|panierce|przyprawach))(?=$|[^\p{L}\p{N}])/u.test(name)) return null;
+  const species = [
+    {pattern: /(?:^|[^\p{L}\p{N}])halibut\p{L}*(?=$|[^\p{L}\p{N}])/u, name: "halibut", white: true},
+    {pattern: /(?:^|[^\p{L}\p{N}])dorsz\p{L}*(?=$|[^\p{L}\p{N}])/u, name: "dorsz", white: true},
+    {pattern: /(?:^|[^\p{L}\p{N}])mintaj\p{L}*(?=$|[^\p{L}\p{N}])/u, name: "mintaj", white: true},
+    {pattern: /(?:^|[^\p{L}\p{N}])morszczuk\p{L}*(?=$|[^\p{L}\p{N}])/u, name: "morszczuk", white: true},
+    {pattern: /(?:^|[^\p{L}\p{N}])mirun\p{L}*(?=$|[^\p{L}\p{N}])/u, name: "miruna", white: true},
+    {pattern: /(?:^|[^\p{L}\p{N}])(?:sola|soli|solę)(?=$|[^\p{L}\p{N}])/u, name: "sola", white: true},
+    {pattern: /(?:^|[^\p{L}\p{N}])tilapi\p{L}*(?=$|[^\p{L}\p{N}])/u, name: "tilapia", white: true},
+    {pattern: /(?:^|[^\p{L}\p{N}])(?:łosoś|łosos\p{L}*|losos\p{L}*)(?=$|[^\p{L}\p{N}])/u, name: "łosoś", white: false},
+    {pattern: /(?:^|[^\p{L}\p{N}])(?:pstrąg\p{L}*|pstrag\p{L}*)(?=$|[^\p{L}\p{N}])/u, name: "pstrąg", white: false},
+  ].filter(fish => fish.pattern.test(name));
+  if (species.length !== 1) return null;
+  const fish = species[0];
+  if (index.has(fish.name)) return index.get(fish.name) ?? null;
+  if (fish.white && index.has("filety z białej ryby")) return index.get("filety z białej ryby") ?? null;
+  return index.get("filet rybny") ?? null;
+}
+
 // Only use a unique whole-name match; retain varieties, brands and qualifiers.
 export function catalogProductIdForOffer(name: unknown, index: ReadonlyMap<string, string | null>) {
   if (typeof name !== "string") return null;
@@ -35,7 +74,7 @@ export function catalogProductIdForOffer(name: unknown, index: ReadonlyMap<strin
   if (directlyMatched) return directlyMatched;
   if (index.has(withoutBone)) return null;
   const words = withoutBone.split(" ");
-  if (!withoutBone || words.some(word => !/^[\p{L}]+$/u.test(word))) return null;
+  if (!withoutBone || words.some(word => !/^[\p{L}]+$/u.test(word))) return catalogFishFilletId(original, index);
   let match: string | null = null;
   for (const [candidate, id] of index) {
     const candidateWords = candidate.split(" ");
@@ -57,7 +96,7 @@ export function catalogProductIdForOffer(name: unknown, index: ReadonlyMap<strin
     if (!id || match && match !== id) return null;
     match = id;
   }
-  return match;
+  return match ?? catalogFishFilletId(original, index);
 }
 
 export function findRememberedAliasMatches(

@@ -23,6 +23,43 @@ export const remember = mutation({
   },
 });
 
+// Learn explicitly submitted corrections, including those for skipped duplicates; never replace an existing mapping.
+export const rememberConfirmed = mutation({
+  args: {adminSecret: v.string(), corrections: v.array(v.object({sourceName: v.string(), productId: v.id("products")}))},
+  handler: async (ctx, {adminSecret, corrections}) => {
+    requireAdmin(adminSecret);
+    if (corrections.length > 2000) throw new Error("Zbyt wiele dopasowań.");
+    let saved = 0;
+    const conflicts: string[] = [];
+    const choicesByName = new Map<string, Set<string>>();
+    for (const {sourceName, productId} of corrections) {
+      const normalizedName = normalizeLeafletProductName(sourceName);
+      if (!normalizedName) continue;
+      const choices = choicesByName.get(normalizedName) ?? new Set<string>();
+      choices.add(productId);
+      choicesByName.set(normalizedName, choices);
+    }
+    for (const {sourceName, productId} of corrections) {
+      const cleanName = sourceName.trim();
+      const normalizedName = normalizeLeafletProductName(cleanName);
+      if (!normalizedName || cleanName.length > 300 || normalizedName.length > 300 || !await ctx.db.get(productId)) continue;
+      if ((choicesByName.get(normalizedName)?.size ?? 0) > 1) {
+        if (!conflicts.some(name => normalizeLeafletProductName(name) === normalizedName)) conflicts.push(cleanName);
+        continue;
+      }
+      const existing = await ctx.db.query("leafletProductAliases")
+        .withIndex("by_normalized_name", q => q.eq("normalizedName", normalizedName)).unique();
+      if (existing) {
+        if (existing.productId !== productId && !conflicts.includes(cleanName)) conflicts.push(cleanName);
+        continue;
+      }
+      await ctx.db.insert("leafletProductAliases", {normalizedName, sourceName: cleanName, productId, updatedAt: Date.now()});
+      saved++;
+    }
+    return {saved, conflicts};
+  },
+});
+
 export const list = query({
   args: {adminSecret: v.string()},
   handler: async (ctx, {adminSecret}) => {

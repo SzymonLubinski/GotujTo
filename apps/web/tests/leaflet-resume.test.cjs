@@ -14,6 +14,7 @@ const modules = {
   "convex/values": {v},
   "../shared/data/stableData": {stores: ["Lidl"]},
   "./lib/requireAdmin": {requireAdmin: value => { if (value !== "admin") throw new Error("denied"); }},
+  "./leafletFeedback": {writeAiObservations: async (ctx, args) => {ctx.observations.push(args); if (ctx.failObservations) throw new Error("feedback failure");}},
 };
 const functions = {};
 new Function("require", "exports", code)(name => {
@@ -22,12 +23,12 @@ new Function("require", "exports", code)(name => {
 }, functions);
 
 function makeContext(initial = {}) {
-  const job = {status: "processing", storageId: "file", analysisStateJson: JSON.stringify({mode: "whole", pageCount: 10, offers: [{productName: "Mleko"}]}), ...initial};
+  const job = {status: "processing", store: "Lidl", storageId: "file", analysisStateJson: JSON.stringify({mode: "whole", pageCount: 10, offers: [{productName: "Mleko"}]}), ...initial};
   const scheduled = [];
   const deleted = [];
   const cancellations = [];
   return {
-    job, scheduled, deleted, cancellations,
+    job, scheduled, deleted, cancellations, observations: [],
     db: {get: async () => ({...job}), insert: async (table, entry) => { if (table === "leafletAnalysisJobs") Object.assign(job, entry); else cancellations.push(entry); return "job"; },
       query: () => ({withIndex: () => ({first: async () => cancellations[0] ?? null})}),
       system: {get: async () => deleted.length ? null : {_id: "file"}}, patch: async (_, patch) => {
@@ -42,6 +43,31 @@ function makeContext(initial = {}) {
     storage: {delete: async id => { deleted.push(id); }},
   };
 }
+
+test("uwagi zapisują się tylko z aktualnym zakończonym checkpointem", async () => {
+  const ctx = makeContext();
+  const checkpoint = ctx.job.analysisStateJson;
+  const aiObservations = [{kind: "data", detail: "Nieczytelna data", page: 2}];
+  assert.equal(await functions.update.handler(ctx, {id: "job", status: "complete", expectedState: "stary", aiObservations}), false);
+  assert.equal(ctx.observations.length, 0);
+  assert.equal(await functions.update.handler(ctx, {id: "job", status: "complete", expectedState: checkpoint, aiObservations, resultJson: "{}"}), true);
+  assert.equal(ctx.observations.length, 1);
+  assert.equal(ctx.observations[0].observations[0].page, 2);
+  assert.equal(await functions.update.handler(ctx, {id: "job", status: "complete", expectedState: checkpoint, aiObservations}), false);
+  assert.equal(ctx.observations.length, 1);
+});
+
+test("błąd zapisu uwag zachowuje checkpoint, a anulowane zadanie nie zapisuje uwag", async () => {
+  const ctx = makeContext();
+  const checkpoint = ctx.job.analysisStateJson;
+  ctx.failObservations = true;
+  await assert.rejects(() => functions.update.handler(ctx, {id: "job", status: "complete", expectedState: checkpoint, aiObservations: [{kind: "inne", detail: "Uwaga"}]}), /feedback failure/);
+  assert.equal(ctx.job.status, "processing");
+  assert.equal(ctx.job.analysisStateJson, checkpoint);
+  ctx.job.status = "cancelled";
+  assert.equal(await functions.update.handler(ctx, {id: "job", status: "complete", expectedState: checkpoint, aiObservations: [{kind: "inne", detail: "Uwaga"}]}), false);
+  assert.equal(ctx.observations.length, 1);
+});
 
 test("błąd zachowuje postęp i planuje sprzątanie po 24 godzinach", async () => {
   const ctx = makeContext();

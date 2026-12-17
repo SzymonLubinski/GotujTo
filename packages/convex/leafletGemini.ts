@@ -3,6 +3,7 @@ import {internal} from "./_generated/api";
 import {v} from "convex/values";
 import {stores} from "../shared/data/stableData";
 import {requireAdmin} from "./lib/requireAdmin";
+import {writeAiObservations} from "./leafletFeedback";
 
 const FAILED_ANALYSIS_RETENTION_MS = 24 * 60 * 60 * 1000;
 const r2FileValidator = v.object({key: v.string(), readUrl: v.string(), deleteUrl: v.string()});
@@ -94,10 +95,12 @@ export const getR2Key = query({
 });
 
 export const update = internalMutation({
-  args: {id: v.id("leafletAnalysisJobs"), status: v.union(v.literal("processing"), v.literal("complete"), v.literal("failed")), resultJson: v.optional(v.string()), error: v.optional(v.string()), progressJson: v.optional(v.string()), analysisStateJson: v.optional(v.string())},
-  handler: async (ctx, {id, ...patch}) => {
+  args: {id: v.id("leafletAnalysisJobs"), status: v.union(v.literal("processing"), v.literal("complete"), v.literal("failed")), resultJson: v.optional(v.string()), error: v.optional(v.string()), progressJson: v.optional(v.string()), analysisStateJson: v.optional(v.string()), expectedState: v.optional(v.union(v.string(), v.null())), aiObservations: v.optional(v.array(v.object({kind: v.union(v.literal("dopasowanie"), v.literal("data"), v.literal("czytelnosc"), v.literal("inne")), detail: v.string(), page: v.optional(v.number())})))},
+  handler: async (ctx, {id, expectedState, aiObservations, ...patch}) => {
     const job = await ctx.db.get(id);
     if (!job || !["queued", "processing"].includes(job.status)) return false;
+    if (expectedState !== undefined && job.analysisStateJson !== (expectedState ?? undefined)) return false;
+    if (patch.status === "complete" && aiObservations?.length) await writeAiObservations(ctx, {jobId: id, store: job.store, observations: aiObservations});
     await ctx.db.patch(id, patch);
     return true;
   },

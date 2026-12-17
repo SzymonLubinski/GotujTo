@@ -73,6 +73,7 @@ function makeContext() {
         return update.resumable;
       }
       if (job.status !== "processing" && job.status !== "queued") return false;
+      if ("expectedState" in update && job.analysisStateJson !== (update.expectedState ?? undefined)) return false;
       updates.push(update); Object.assign(job, update);
       return true;
     },
@@ -111,6 +112,27 @@ function compactResult(pageCount, offers = []) {
     s: offer.startsAt ?? null, e: offer.endsAt ?? null, h: offer.hasOwnDate ?? false,
   }))};
 }
+
+test("zachowuje ograniczone uwagi między partiami i pomija błędne bez kolejnego wywołania", async () => {
+  const fallback = mockFetch({}, []);
+  let requests = 0;
+  const handler = loadAction(async (url, options) => {
+    if (!url.includes(":generateContent")) return fallback(url, options);
+    requests++;
+    const body = {...compactResult(10), observations: requests === 1
+      ? [{k: "data", d: "Nieczytelna data", p: 2}, {k: "nieznany", d: "błąd", p: 1}, null]
+      : [{k: "dopasowanie", d: "Trudny filet", p: 1}, {k: "inne", d: "x".repeat(250), p: 900}]};
+    return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text: JSON.stringify(body)}]}}]});
+  }, false, undefined, undefined, 20);
+  const ctx = makeContext();
+  await runJob(handler, ctx);
+  assert.equal(ctx.getJob().status, "complete");
+  assert.equal(requests, 2);
+  const notes = ctx.updates.at(-1).aiObservations;
+  assert.deepEqual(notes.slice(0, 2), [{kind: "data", detail: "Nieczytelna data", page: 2}, {kind: "dopasowanie", detail: "Trudny filet", page: 11}]);
+  assert.equal(notes[2].detail.length, 200);
+  assert.equal("page" in notes[2], false);
+});
 
 test("płatna analiza używa wyłącznie wybranego modelu i klucza we wszystkich partiach", async () => {
   const requests = [];
@@ -173,6 +195,47 @@ test("dopasowuje liczbę mnogą i schab bez kości nawet, gdy model nie poda naz
   const offers = JSON.parse(ctx.updates.at(-1).resultJson).offers;
   assert.deepEqual(offers.map(offer => offer.matchedProductId), ["orange", "pork"]);
   assert.ok(offers.every(offer => offer.matchSource === "catalog"));
+});
+
+test("dopasowuje filet z halibuta do białej ryby, gdy model nie poda dopasowania", async () => {
+  const catalog = [{_id: "white", name: "filety z białej ryby"}, {_id: "fillet", name: "filet rybny"}];
+  const fallback = mockFetch({}, []);
+  const handler = loadAction(async (url, options) => {
+    if (!url.includes(":generateContent")) return fallback(url, options);
+    const offers = [{page: 1, productName: "Filet z halibuta", matchedProductName: null}];
+    return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text: JSON.stringify(compactResult(1, offers))}]}}]});
+  }, false, undefined, undefined, 1, undefined, catalog);
+  const ctx = makeContext();
+  const originalQuery = ctx.runQuery;
+  ctx.runQuery = async (name, args) => name === "products"
+    ? catalog.filter(product => args.ids.includes(product._id)).map(product => ({id: product._id, name: product.name}))
+    : originalQuery(name, args);
+  await runJob(handler, ctx);
+  const [offer] = JSON.parse(ctx.getJob().resultJson).offers;
+  assert.equal(offer.matchedProductId, "white");
+  assert.equal(offer.matchSource, "catalog");
+});
+
+test("oznacza propozycję AI jako sprawdzoną tylko przy zgodności z dopasowaniem katalogowym", async () => {
+  const catalog = [{_id: "orange", name: "pomarańcza"}, {_id: "apple", name: "jabłko"}];
+  const fallback = mockFetch({}, []);
+  const handler = loadAction(async (url, options) => {
+    if (!url.includes(":generateContent")) return fallback(url, options);
+    const offers = [
+      {page: 1, productName: "Pomarańcze", matchedProductName: "pomarańcza"},
+      {page: 1, productName: "Pomarańcze", matchedProductName: "jabłko"},
+    ];
+    return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text: JSON.stringify(compactResult(1, offers))}]}}]});
+  }, false, undefined, undefined, 1, undefined, catalog);
+  const ctx = makeContext();
+  const originalQuery = ctx.runQuery;
+  ctx.runQuery = async (name, args) => name === "products"
+    ? catalog.filter(product => args.ids.includes(product._id)).map(product => ({id: product._id, name: product.name}))
+    : originalQuery(name, args);
+  await runJob(handler, ctx);
+  const offers = JSON.parse(ctx.getJob().resultJson).offers;
+  assert.equal(offers[0].matchSource, "catalog");
+  assert.equal(offers[1].matchSource, "ai");
 });
 
 test("oferta na dwie całe grupy jest rozdzielana, a oferta ograniczona do marki wymaga uwagi", async () => {
@@ -501,6 +564,37 @@ test("termin od podanego dnia otrzymuje koniec gazetki w wyniku analizy", async 
   assert.equal(offer.endsAt, "2026-12-16");
 });
 
+test("scala duplikaty z różnych partii po przypisaniu dat gazetki", async () => {
+  const normalizerCode = ts.transpileModule(fs.readFileSync(path.join(__dirname, "../../../packages/convex/lib/leafletNormalization.ts"), "utf8"), {compilerOptions: {module: ts.ModuleKind.CommonJS}}).outputText;
+  const normalizer = {};
+  new Function("exports", normalizerCode)(normalizer);
+  const filterCode = ts.transpileModule(fs.readFileSync(path.join(__dirname, "../../../packages/convex/lib/leafletOfferFilter.ts"), "utf8"), {compilerOptions: {module: ts.ModuleKind.CommonJS}}).outputText;
+  const filter = {};
+  new Function("require", "exports", filterCode)(name => {
+    if (name === "./leafletProductMatch") return productMatch;
+    if (name === "./leafletCategoryMap") return categories;
+    throw new Error("Unexpected import: " + name);
+  }, filter);
+  const fallback = mockFetch({}, []);
+  let batch = 0;
+  const handler = loadAction(async (url, options) => {
+    if (!url.includes(":generateContent")) return fallback(url, options);
+    batch++;
+    const offers = batch === 1
+      ? [{page: 1, productName: "Margaryna Palma", promotionDescription: "z kartą"}]
+      : [{page: 1, productName: "Margaryna Palma", promotionDescription: "Super cena", startsAt: "2026-12-10", endsAt: "2026-12-16", hasOwnDate: true}];
+    const result = {...compactResult(10, offers), leafletStartsAt: "2026-12-10", leafletEndsAt: "2026-12-16"};
+    return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text: JSON.stringify(result)}]}}]});
+  }, false, filter.filterLeafletOffers, normalizer.normalizeLeafletOffers, 20);
+  const ctx = makeContext();
+  await runJob(handler, ctx);
+  const result = JSON.parse(ctx.getJob().resultJson);
+  assert.equal(batch, 2);
+  assert.equal(result.offers.length, 1);
+  assert.equal(result.offers[0].promotionDescription, "z kartą / Super cena");
+  assert.equal(result.filterStats.duplicates, 1);
+});
+
 test("Super cena bez ceny i procentu przechodzi pełne przetwarzanie", async () => {
   const normalizerSource = fs.readFileSync(path.join(__dirname, "../../../packages/convex/lib/leafletNormalization.ts"), "utf8");
   const normalizerCode = ts.transpileModule(normalizerSource, {compilerOptions: {module: ts.ModuleKind.CommonJS}}).outputText;
@@ -584,7 +678,8 @@ test("po błędzie opracowania końcowego wznawia bez ponownego wywołania AI", 
   const handler = loadAction(async (url, options = {}) => {
     if (url.includes(":generateContent")) {
       generations++;
-      return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text: JSON.stringify(compactResult(1, [{page: 1, productName: "Mleko"}]))}]}}]});
+      const body = {...compactResult(1, [{page: 1, productName: "Mleko"}]), observations: [{k: "data", d: "Nieczytelna data", p: 1}]};
+      return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text: JSON.stringify(body)}]}}]});
     }
     return mockFetch({}, [])(url, options);
   });
@@ -600,13 +695,43 @@ test("po błędzie opracowania końcowego wznawia bez ponownego wywołania AI", 
   await runJob(handler, ctx);
   assert.equal(ctx.getJob().status, "failed");
   assert.equal(JSON.parse(ctx.getJob().analysisStateJson).mode, "whole");
+  assert.equal(JSON.parse(ctx.getJob().analysisStateJson).aiObservations[0].detail, "Nieczytelna data");
   assert.equal(deletedOriginal, 0);
   ctx.resume();
   while (ctx.queue.length) await handler(ctx, ctx.queue.shift());
   assert.equal(ctx.getJob().status, "complete");
   assert.equal(generations, 1);
+  assert.deepEqual(ctx.updates.at(-1).aiObservations, [{kind: "data", detail: "Nieczytelna data", page: 1}]);
   assert.equal(JSON.parse(ctx.getJob().resultJson).offers[0].productName, "Mleko");
   assert.equal(deletedOriginal, 1);
+});
+
+test("błąd zapisu uwag płatnej analizy wznawia wynik bez ponownego pytania Gemini", async () => {
+  let generations = 0;
+  const fallback = mockFetch({}, []);
+  const handler = loadAction(async (url, options = {}) => {
+    if (!url.includes(":generateContent")) return fallback(url, options);
+    generations++;
+    const body = {...compactResult(1, [{page: 1, productName: "Mleko"}]), observations: [{k: "data", d: "Nieczytelna data", p: 1}]};
+    return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text: JSON.stringify(body)}]}}]});
+  }, true);
+  const ctx = makeContext();
+  ctx.setJob({analysisMode: "paid"});
+  const originalMutation = ctx.runMutation;
+  let failOnce = true;
+  ctx.runMutation = async (name, args) => {
+    if (name === "update" && args.status === "complete" && failOnce) { failOnce = false; throw new Error("feedback failure"); }
+    return originalMutation(name, args);
+  };
+  await runJob(handler, ctx);
+  assert.equal(ctx.getJob().status, "failed");
+  assert.equal(JSON.parse(ctx.getJob().analysisStateJson).aiObservations[0].detail, "Nieczytelna data");
+  assert.equal(generations, 1);
+  ctx.resume();
+  while (ctx.queue.length) await handler(ctx, ctx.queue.shift());
+  assert.equal(ctx.getJob().status, "complete");
+  assert.equal(generations, 1);
+  assert.deepEqual(ctx.updates.at(-1).aiObservations, [{kind: "data", detail: "Nieczytelna data", page: 1}]);
 });
 
 test("zatrzymanie w trakcie zapytania przerywa oczekiwanie i nie uruchamia kolejnego modelu", async () => {

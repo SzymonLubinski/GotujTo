@@ -13,7 +13,16 @@ function load(file) {
 }
 const {getLeafletOfferAttention, hasAvailableLeafletMatch, reconcileLeafletSelection} = load("leafletOfferAttention.ts");
 const {fetchLeafletJob} = load("leafletJobPolling.ts");
-const valid = {matchedProductId: "id", startsAt: "2026-12-10", endsAt: "2026-12-16"};
+const valid = {matchedProductId: "id", matchSource: "catalog", startsAt: "2026-12-10", endsAt: "2026-12-16"};
+
+test("niesprawdzona propozycja AI oraz nieprawidłowe daty nie są wybierane automatycznie", () => {
+  const ai = {...valid, matchSource: "ai"};
+  assert.equal(hasAvailableLeafletMatch(ai), false);
+  assert.match(getLeafletOfferAttention(ai).join(" "), /AI/);
+  assert.equal(hasAvailableLeafletMatch({...valid, matchSource: "remembered"}), true);
+  assert.equal(hasAvailableLeafletMatch({...valid, startsAt: null}), false);
+  assert.equal(hasAvailableLeafletMatch({...valid, endsAt: "2026-12-09"}), false);
+});
 
 test("niepewna kategoria wymaga uwagi i nie jest wybierana automatycznie", () => {
   const uncertain = {...valid, category: "niepewne"};
@@ -33,11 +42,12 @@ test("oferta wymaga uwagi tylko dla brakującego produktu, dat lub zbyt długieg
 });
 
 test("dopasowana grupa jest wybierana automatycznie, lecz ograniczona do marki wymaga uwagi", () => {
-  const group = {...valid, matchedProductId: null, matchedGroupId: "group"};
+  const group = {...valid, matchedProductId: null, matchedGroupId: "group", groupVerified: true};
   assert.equal(getLeafletOfferAttention(group).length, 0);
   assert.equal(hasAvailableLeafletMatch(group), true);
   assert.equal(hasAvailableLeafletMatch({...group, groupRestricted: true}), false);
   assert.ok(getLeafletOfferAttention({...group, groupRestricted: true}).length > 0);
+  assert.equal(hasAvailableLeafletMatch({...group, groupVerified: false}), false);
 });
 
 test("odświeżenie dopasowań wybiera nowe produkty i zachowuje ręczne decyzje", () => {

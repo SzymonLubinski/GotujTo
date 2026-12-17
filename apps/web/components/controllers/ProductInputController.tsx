@@ -13,12 +13,13 @@ type ProductInputControllerProps<
 > = ControllerProps<TFieldValues, TName> & {
     initialProductName?: string;
     onProductNameChange?: (productName: string) => void;
+    onProductSelect?: (productId: string) => void;
 }
 
 export default function ProductInputController<
     TFieldValues extends FieldValues,
     TName extends FieldPath<TFieldValues>
->({name, label, placeholder, initialProductName, onProductNameChange}: ProductInputControllerProps<TFieldValues, TName>) {
+>({name, label, placeholder, initialProductName, onProductNameChange, onProductSelect}: ProductInputControllerProps<TFieldValues, TName>) {
     const {control} = useFormContext<TFieldValues>();
     const [phrase, setPhrase] = useState<string>("")
     const [openSuggestionList, setOpenSuggestionList] = useState<boolean>(false);
@@ -37,6 +38,7 @@ export default function ProductInputController<
         setPhrase(product.name)
         field.onChange(product._id)
         setOpenSuggestionList(false)
+        onProductSelect?.(product._id)
         if (onProductNameChange){
             onProductNameChange(product.name)
         }

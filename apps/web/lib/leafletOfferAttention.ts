@@ -4,6 +4,8 @@ type OfferForAttention = {
     groupRestricted?: boolean
     category?: string
     matchUnavailable?: boolean
+    matchSource?: string | null
+    groupVerified?: boolean
     startsAt?: string | null
     endsAt?: string | null
     promotionDescription?: string | null
@@ -20,6 +22,10 @@ export function getLeafletOfferAttention(offer: OfferForAttention): string[] {
     const issues: string[] = []
     if (offer.category === "niepewne") issues.push("Niepewna kategoria produktu")
     if ((!offer.matchedProductId?.trim() && !offer.matchedGroupId?.trim()) || offer.matchUnavailable || offer.groupRestricted) issues.push("Brak dostępnego dopasowania produktu lub grupy")
+    else if (offer.matchedGroupId?.trim()) {
+        if (!offer.groupVerified) issues.push("Sprawdź zakres promocji grupowej")
+    }
+    else if (!["remembered", "rememberedVariant", "catalog"].includes(offer.matchSource ?? "")) issues.push("Sprawdź propozycję dopasowania AI")
     if (!isValidDate(offer.startsAt)) issues.push("Brak lub nieprawidłowa data rozpoczęcia")
     if (!isValidDate(offer.endsAt)) issues.push("Brak lub nieprawidłowa data zakończenia")
     if (isValidDate(offer.startsAt) && isValidDate(offer.endsAt) && offer.endsAt < offer.startsAt) {
@@ -30,7 +36,7 @@ export function getLeafletOfferAttention(offer: OfferForAttention): string[] {
 }
 
 export function hasAvailableLeafletMatch(offer: OfferForAttention): boolean {
-    return !!(offer.matchedProductId?.trim() || offer.matchedGroupId?.trim()) && !offer.matchUnavailable && !offer.groupRestricted && offer.category !== "niepewne"
+    return getLeafletOfferAttention(offer).length === 0
 }
 
 /** Update automatic selection without overriding a checkbox the user changed. */

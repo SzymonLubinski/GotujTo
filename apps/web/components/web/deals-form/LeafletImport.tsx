@@ -2,7 +2,7 @@
 
 import {useEffect, useRef, useState} from "react"
 import type {Id} from "@gotujto/convex/_generated/dataModel"
-import {createLeafletUploadAction, startLeafletAnalysisAction, getLeafletAnalysisAction, cancelLeafletAnalysisAction, resumeLeafletAnalysisAction, discardLeafletAnalysisAction, listIgnoredLeafletProductsAction, ignoreLeafletProductAction, restoreLeafletProductAction} from "@/app/actions"
+import {createLeafletUploadAction, startLeafletAnalysisAction, getLeafletAnalysisAction, cancelLeafletAnalysisAction, resumeLeafletAnalysisAction, discardLeafletAnalysisAction, listIgnoredLeafletProductsAction, ignoreLeafletProductAction, restoreLeafletProductAction, leafletFeedbackSummaryAction} from "@/app/actions"
 import {filterIgnoredLeafletOffers, refreshLeafletOfferMatches, remapSelectedLeafletOffers} from "@gotujto/convex/lib/leafletProductMatch"
 import {MAX_LEAFLET_BYTES} from "@gotujto/convex/lib/leafletLimits"
 import {Check, ChevronDown, EyeOff, FileText, RotateCcw, Sparkles, Upload} from "lucide-react"
@@ -23,7 +23,8 @@ const offerSchema = z.object({
     matchedGroupName: z.string().nullable().optional(),
     groupName: z.string().optional(),
     groupRestricted: z.boolean().optional(),
-    category: z.enum(["skladnik", "alkohol", "czystosc", "higiena", "napoje_wykluczone", "danie_gotowe", "slodycze_przekaski", "pieczywo", "jogurt_danio", "niepewne"]).optional(),
+    groupVerified: z.boolean().optional(),
+    category: z.enum(["skladnik", "alkohol", "czystosc", "higiena", "napoje_wykluczone", "danie_gotowe", "slodycze_przekaski", "pieczywo", "jogurt_danio", "inne_wykluczone", "niepewne"]).optional(),
     matchUnavailable: z.boolean().optional(),
     matchSource: z.enum(["remembered", "rememberedVariant", "ai", "catalog"]).nullable().optional(),
     aiMatchedProductId: z.string().nullable().optional(),
@@ -33,6 +34,8 @@ const offerSchema = z.object({
     promotionDescription: z.string().nullable(),
     startsAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
     endsAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
+    originalStartsAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+    originalEndsAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
     unit: z.string().nullable(),
     warnings: z.array(z.string().max(500)).max(20).optional(),
 })
@@ -95,6 +98,17 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
     const [ignoreBusy, setIgnoreBusy] = useState<string | null>("load")
     const [ignoreMessage, setIgnoreMessage] = useState<string | null>(null)
     const [ignoreError, setIgnoreError] = useState<string | null>(null)
+    const [feedbackSummary, setFeedbackSummary] = useState<Awaited<ReturnType<typeof leafletFeedbackSummaryAction>> | null>(null)
+    const [feedbackSummaryError, setFeedbackSummaryError] = useState(false)
+    const [feedbackSummaryBusy, setFeedbackSummaryBusy] = useState(false)
+    const feedbackDetailsRef = useRef<HTMLDetailsElement | null>(null)
+
+    async function loadFeedbackSummary() {
+        setFeedbackSummaryBusy(true); setFeedbackSummaryError(false)
+        try { setFeedbackSummary(await leafletFeedbackSummaryAction()) }
+        catch { setFeedbackSummaryError(true) }
+        finally { setFeedbackSummaryBusy(false) }
+    }
 
     useEffect(() => {
         if (!pdf) { setPdfPreviewUrl(null); return }
@@ -153,7 +167,7 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
                 try {
                     const parsed = resultSchema.safeParse(JSON.parse(job.resultJson || ""))
                     if (!parsed.success) throw new Error("invalid result")
-                    setResult(parsed.data)
+                    setResult({...parsed.data, offers: parsed.data.offers.map(offer => ({...offer, originalStartsAt: offer.startsAt, originalEndsAt: offer.endsAt}))})
                     setMatchSyncError(false)
                     setPreviewPage(parsed.data.offers[0]?.page ?? 1)
                     setExpanded({})
@@ -163,6 +177,7 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
                     )))
                     localStorage.removeItem("gotujto-leaflet-job")
                     setJobId(null)
+                    if (feedbackDetailsRef.current?.open) void loadFeedbackSummary()
                 } catch {
                     finishWithError("AI zwróciło dane w nieprawidłowym formacie. Nie zapisano promocji.")
                 }
@@ -282,7 +297,7 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
         if (!name) return
         setIgnoreBusy("offer:" + index); setIgnoreError(null); setIgnoreMessage(null)
         try {
-            const item = await ignoreLeafletProductAction(name)
+            const item = await ignoreLeafletProductAction(name, result.store)
             const filtered = filterIgnoredLeafletOffers(result.offers, new Set([item.normalizedName]))
             const count = result.offers.length - filtered.offers.length
             setIgnored(previous => [...previous.filter(existing => existing.normalizedName !== item.normalizedName), item])
@@ -296,7 +311,8 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
                 })
                 return next
             })
-            setIgnoreMessage("Zapamiętano: „" + item.sourceName + "” będzie pomijany w kolejnych analizach.")
+            setIgnoreMessage("Zapamiętano: „" + item.sourceName + "” będzie pomijany w kolejnych analizach." + (item.feedbackError ? " Nie udało się zapisać tej informacji w rejestrze uwag." : ""))
+            if (feedbackDetailsRef.current?.open) void loadFeedbackSummary()
         } catch {
             setIgnoreError("Nie udało się zapamiętać ignorowanego produktu.")
         } finally { setIgnoreBusy(null) }
@@ -369,6 +385,28 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
                 <h2 id="leaflet-import-title" className="text-lg font-semibold">Import gazetki</h2>
                 <p className="text-sm text-muted-foreground">Wybierz sklep i plik PDF, a następnie sprawdź propozycje przed zapisaniem promocji.</p>
             </div>
+            <details ref={feedbackDetailsRef} className="rounded-xl border p-3 text-sm" onToggle={event => { if (event.currentTarget.open) void loadFeedbackSummary() }}>
+                <summary className="cursor-pointer font-medium">Powtarzające się uwagi i poprawki</summary>
+                <p className="mt-2 text-xs text-muted-foreground">Podsumowanie ostatnich 1000 uwag i poprawek. Uwagi AI są niezweryfikowane i nie zmieniają instrukcji analizy. Brak uwag nie potwierdza braku błędów.</p>
+                {feedbackSummaryBusy && <p className="mt-2 text-muted-foreground">Wczytywanie…</p>}
+                {feedbackSummaryError && <p className="mt-2 text-orange-500">Nie udało się wczytać uwag. Zamknij i otwórz sekcję ponownie.</p>}
+                {!feedbackSummaryBusy && !feedbackSummaryError && feedbackSummary && <div className="mt-3 space-y-3">
+                    {([['Uwagi AI', feedbackSummary.ai], ['Twoje poprawki', feedbackSummary.user]] as const).map(([label, items]) => <div key={label}>
+                        <p className="font-medium">{label}</p>
+                        {items.length ? <ul className="mt-1 space-y-2">{items.map(item => <li key={JSON.stringify([item.kind, item.label, item.store])} className="text-muted-foreground">
+                            <span className="text-foreground">{item.label}: {item.count}</span>
+                            <span className="block break-words text-xs">Ostatni przykład: {item.sourceName ? `${item.sourceName} — ` : ""}{item.latestDetail}{item.store ? ` (${item.store})` : ""}</span>
+                        </li>)}</ul> : <p className="text-muted-foreground">Brak zapisanych pozycji.</p>}
+                    </div>)}
+                    {feedbackSummary.recent.length > 0 && <details className="rounded-lg border p-2">
+                        <summary className="cursor-pointer font-medium">Ostatnie uwagi i poprawki</summary>
+                        <ul className="mt-2 space-y-2">{feedbackSummary.recent.map((item, index) => <li key={index} className="break-words text-xs text-muted-foreground">
+                            <span className="font-medium text-foreground">{item.source === "ai" ? "Uwaga AI" : "Twoja poprawka"}</span>
+                            {item.sourceName ? ` · ${item.sourceName}` : ""}{item.store ? ` · ${item.store}` : ""}{item.page ? ` · str. ${item.page}` : ""}: {item.detail}
+                        </li>)}</ul>
+                    </details>}
+                </div>}
+            </details>
 
             <div className="space-y-3 rounded-xl border bg-muted/20 p-4">
                 <label className="block text-sm font-medium">Sklep
@@ -520,7 +558,7 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
                         {offer.groupRestricted && <p className="text-sm text-orange-500">Oferta może dotyczyć tylko wybranych produktów lub marek. Sprawdź gazetkę i wybierz właściwy produkt.</p>}
                         {offer.category === "niepewne" && <p className="text-sm text-orange-500">Nie udało się jednoznacznie ustalić kategorii produktu. Sprawdź ofertę przed uwzględnieniem.</p>}
                         <label className="block text-xs font-medium text-muted-foreground">Popraw nazwę produktu z gazetki
-                            <input className="mt-1 w-full rounded-lg border bg-background p-2.5 text-sm text-foreground" value={offer.productName} onChange={e => editOffer(index, {productName: e.target.value, matchedProductId: null, matchedProductName: null, matchedGroupId: null, matchedGroupName: null, groupName: undefined, groupRestricted: false, matchUnavailable: false, matchSource: null, aiMatchedProductId: null, aiMatchedProductName: null, aiMatchUnavailable: false, aiMatchSource: null})} />
+                            <input className="mt-1 w-full rounded-lg border bg-background p-2.5 text-sm text-foreground" value={offer.productName} onChange={e => editOffer(index, {productName: e.target.value, matchedProductId: null, matchedProductName: null, matchedGroupId: null, matchedGroupName: null, groupName: undefined, groupRestricted: false, groupVerified: false, matchUnavailable: false, matchSource: null, aiMatchedProductId: null, aiMatchedProductName: null, aiMatchUnavailable: false, aiMatchSource: null})} />
                         </label>
                         <div className="grid grid-cols-2 gap-3">
                             <label className="text-xs font-medium text-muted-foreground">Od

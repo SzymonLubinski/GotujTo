@@ -20,7 +20,8 @@ const v = new Proxy({}, {get: () => () => ({})});
 const stable = {stores: ["Lidl", "Biedronka"], customaryUnits: [], metricUnits: [], dietTypes: [], mealTypes: [], occasions: []};
 const expansion = load("lib/expandPromotionRelations.ts", {});
 const groupExpansion = load("lib/expandGroupDeals.ts", {});
-const common = {"./_generated/server": server, "convex/values": {v, ConvexError: Error}, "../shared/data/stableData": stable, "./lib/requireAdmin": {requireAdmin() {}}, "./lib/expandPromotionRelations": expansion, "./lib/expandGroupDeals": groupExpansion, "./_generated/api": {internal: {deals: {deleteExpired: "delete"}}}};
+const productMatch = load("lib/leafletProductMatch.ts", {});
+const common = {"./_generated/server": server, "convex/values": {v, ConvexError: Error}, "../shared/data/stableData": stable, "./lib/requireAdmin": {requireAdmin() {}}, "./lib/expandPromotionRelations": expansion, "./lib/expandGroupDeals": groupExpansion, "./lib/leafletProductMatch": productMatch, "./_generated/api": {internal: {deals: {deleteExpired: "delete"}}}};
 
 test("woda, sól i pieprz nie są wliczane do liczby składników ani promocji", () => {
   const {countDealIngredients, isBasicSeasoning} = load("lib/dealIngredientCounts.ts", {});
@@ -50,9 +51,28 @@ test("zapisuje promocję bez cen i pomija identyczny wpis", async () => {
   };
   const deal = {productId: "milk", store: "Lidl", startsAt: 1, endsAt: 2};
   const response = await createDeals.handler(ctx, {adminSecret: "test", deals: [deal, deal]});
-  assert.deepEqual(response, {inserted: 1, skipped: 1});
+  assert.deepEqual(response, {inserted: 1, skipped: 1, insertedIndices: [0]});
   assert.equal("dealPrice" in saved[0], false);
   assert.equal("regularPrice" in saved[0], false);
+});
+
+test("ponowny import pomija tę samą ofertę źródłową, lecz zachowuje inne marki i daty", async () => {
+  const {createDeals} = load("deals.ts", common);
+  const saved = [];
+  const ctx = {db: {get: async () => ({}), query: () => ({withIndex: () => ({collect: async () => saved})}), insert: async (_, doc) => { saved.push(doc); return "deal"; }}, scheduler: {runAt: async () => {}}};
+  const base = {productId: "margarine", store: "Lidl", startsAt: 1, endsAt: 2};
+  const first = await createDeals.handler(ctx, {adminSecret: "test", deals: [
+    {...base, sourceProductName: "Margaryna Palma", promotionDescription: "z kartą"},
+    {...base, sourceProductName: "Margaryna inna", promotionDescription: "z kartą"},
+  ]});
+  assert.deepEqual(first, {inserted: 2, skipped: 0, insertedIndices: [0, 1]});
+  const again = await createDeals.handler(ctx, {adminSecret: "test", deals: [
+    {...base, productId: "other", sourceProductName: "MARGARYNA, Palma", promotionDescription: "Super cena"},
+    {...base, sourceProductName: "Margaryna Palma", endsAt: 3},
+    {...base, sourceProductName: "Margaryna Palma", store: "Biedronka"},
+  ]});
+  assert.deepEqual(again, {inserted: 2, skipped: 1, insertedIndices: [1, 2]});
+  assert.equal(saved.length, 4);
 });
 
 test("feed liczy grupy i pokazuje wszystkie sklepy pasujących zamienników", async () => {

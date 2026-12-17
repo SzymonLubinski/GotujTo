@@ -56,6 +56,7 @@ export default function DealsForm() {
     const [submitError, setSubmitError] = useState<string | null>(null)
     const [submitSuccess, setSubmitSuccess] = useState<string | null>(null)
     const [sourceOffers, setSourceOffers] = useState<(LeafletOffer | null)[]>([null])
+    const [manualCorrections, setManualCorrections] = useState<Record<string, {baseline: string | null; productId: string}>>({})
     const [savingMatch, setSavingMatch] = useState<string | null>(null)
     const [matchMessages, setMatchMessages] = useState<Record<string, {ok: boolean; message: string} | undefined>>({})
     const [bulkStore, setBulkStore] = useState<DealsFormValues["deals"][number]["store"] | "">("")
@@ -87,7 +88,12 @@ export default function DealsForm() {
         setSubmitError(null)
         setSubmitSuccess(null)
         try {
-            const response = await addDealsAction(values);
+            const metadata = fields.map((field, index) => {
+                const sourceName = sourceOffers[index]?.originalProductName ?? sourceOffers[index]?.productName
+                const correction = manualCorrections[field.id]
+                return {sourceName, correctedProductId: correction?.productId === values.deals[index]?.productId && !values.deals[index]?.groupId ? correction.productId : undefined, correctedProductName: productLabels[field.id], originalStartsAt: sourceOffers[index]?.originalStartsAt, originalEndsAt: sourceOffers[index]?.originalEndsAt}
+            })
+            const response = await addDealsAction(values, metadata);
             if (!response.success || !("inserted" in response)) {
                 setSubmitError(response.error ?? "Nie udalo sie dodac promocji.")
                 return
@@ -98,7 +104,10 @@ export default function DealsForm() {
             setSourceOffers([null])
             setExpandedDeals({})
             setProductLabels({})
-            setSubmitSuccess(`Dodano promocje: ${response.inserted}. Pominięto identyczne wpisy: ${response.skipped}.`)
+            setManualCorrections({})
+            const learningMessage = response.learningError ? " Nie udało się zapamiętać poprawek." : response.learningConflicts?.length
+                ? ` Nie nadpisano istniejących dopasowań: ${response.learningConflicts.join(", ")}.` : response.learned ? ` Zapamiętano poprawki: ${response.learned}.` : ""
+            setSubmitSuccess(`Dodano promocje: ${response.inserted}. Pominięto istniejące oferty: ${response.skipped}${response.skipped ? " (pozostały bez zmian)" : ""}.${learningMessage}${response.feedbackError ? " Nie udało się zapisać informacji o poprawkach w rejestrze." : ""}`)
         } catch (error) {
             setSubmitError(error instanceof Error ? error.message : "Nie udało się dodać promocji.")
         }
@@ -231,6 +240,17 @@ export default function DealsForm() {
                                             <ProductInputController name={`deals.${index}.productId`}
                                                                     label="Produkt"
                                                                     initialProductName={sourceOffers[index]?.matchedProductName || sourceOffers[index]?.productName}
+                                                                    onProductSelect={productId => {
+                                                                        const source = sourceOffers[index]
+                                                                        if (!source) return
+                                                                        setManualCorrections(previous => {
+                                                                            const baseline = previous[deal.id] ? previous[deal.id].baseline : source.matchedProductId ?? null
+                                                                            const next = {...previous}
+                                                                            if (baseline === productId) delete next[deal.id]
+                                                                            else next[deal.id] = {baseline, productId}
+                                                                            return next
+                                                                        })
+                                                                    }}
                                                                     onProductNameChange={productName => {
                                                                         setMatchMessages(previous => ({...previous, [deal.id]: undefined}))
                                                                         const productId = form.getValues(`deals.${index}.productId`)

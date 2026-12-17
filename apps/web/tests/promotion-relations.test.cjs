@@ -20,9 +20,10 @@ const v = new Proxy({}, {get: () => () => ({})});
 const stable = {stores: ["Lidl", "Biedronka"], customaryUnits: [], metricUnits: [], dietTypes: [], mealTypes: [], occasions: []};
 const expansion = load("lib/expandPromotionRelations.ts", {});
 const groupExpansion = load("lib/expandGroupDeals.ts", {});
+const productMatch = load("lib/leafletProductMatch.ts", {});
 const common = {"./_generated/server": server, "convex/values": {v, ConvexError: Error}, "../shared/data/stableData": stable,
   "./lib/requireAdmin": {requireAdmin: value => { if (value !== "admin") throw new Error("denied"); }},
-  "./lib/expandPromotionRelations": expansion, "./lib/expandGroupDeals": groupExpansion, "./_generated/api": {internal: {deals: {deleteExpired: "delete"}}}};
+  "./lib/expandPromotionRelations": expansion, "./lib/expandGroupDeals": groupExpansion, "./lib/leafletProductMatch": productMatch, "./_generated/api": {internal: {deals: {deleteExpired: "delete"}}}};
 
 function makeDb({products = [], deals = [], relations = [], ingredients = [], recipes = [], promotionGroupDeals = [], promotionGroups = []} = {}) {
   const tables = {products, deals, promotionProductRelations: relations, ingredients, recipes, promotionGroupDeals, promotionGroups};
@@ -142,11 +143,20 @@ test("zapisuje jedną promocję dla grupy i pomija duplikat", async () => {
   const scheduled = [];
   const ctx = {db, scheduler: {runAt: async (...args) => scheduled.push(args)}};
   const groupDeal = {groupId: "group", store: "Lidl", startsAt: 1, endsAt: 2, promotionDescription: "Druga sztuka -40%"};
-  assert.deepEqual(await createDeals.handler(ctx, {adminSecret: "admin", deals: [groupDeal, groupDeal]}), {inserted: 1, skipped: 1});
+  assert.deepEqual(await createDeals.handler(ctx, {adminSecret: "admin", deals: [groupDeal, groupDeal]}), {inserted: 1, skipped: 1, insertedIndices: [0]});
   assert.equal(db.tables.promotionGroupDeals.length, 1);
   assert.equal(db.tables.promotionGroupDeals[0].promotionDescription, "Druga sztuka -40%");
   assert.equal(scheduled.length, 1);
   await assert.rejects(() => createDeals.handler(ctx, {adminSecret: "admin", deals: [{...groupDeal, productId: "rice"}]}));
   await assert.rejects(() => createDeals.handler(ctx, {adminSecret: "admin", deals: [{...groupDeal, groupId: "missing"}]}));
+});
+
+test("ta sama gazetka może zawierać dwie grupy i ich ponowny import nie tworzy duplikatów", async () => {
+  const {createDeals} = load("deals.ts", common);
+  const db = makeDb({products: [{_id: "rice"}], promotionGroups: [{_id: "rice-group", productIds: ["rice"]}, {_id: "pasta-group", productIds: ["rice"]}]});
+  const ctx = {db, scheduler: {runAt: async () => {}}};
+  const base = {sourceProductName: "Wszystkie ryże i makarony", store: "Lidl", startsAt: 1, endsAt: 2};
+  assert.deepEqual(await createDeals.handler(ctx, {adminSecret: "admin", deals: [{...base, groupId: "rice-group"}, {...base, groupId: "pasta-group"}]}), {inserted: 2, skipped: 0, insertedIndices: [0, 1]});
+  assert.deepEqual(await createDeals.handler(ctx, {adminSecret: "admin", deals: [{...base, groupId: "rice-group", promotionDescription: "inny opis"}, {...base, groupId: "pasta-group"}]}), {inserted: 0, skipped: 2, insertedIndices: []});
 });
 

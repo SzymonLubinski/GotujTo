@@ -71,7 +71,7 @@ export async function addProductAction(value: z.infer<typeof productSchema>) {
     }
 }
 
-export async function addDealsAction(value: DealsFormValues) {
+export async function addDealsAction(value: DealsFormValues, metadata: {sourceName?: string; correctedProductId?: string; correctedProductName?: string; originalStartsAt?: string | null; originalEndsAt?: string | null}[] = []) {
     await requireAdminRequest();
     try {
         const parsed = dealsFormSchema.safeParse(value);
@@ -82,9 +82,10 @@ export async function addDealsAction(value: DealsFormValues) {
             };
         }
 
-        const data = parsed.data.deals.map(item => {
+        const data = parsed.data.deals.map((item, index) => {
             return {
                 ...item,
+                ...(metadata[index]?.sourceName?.trim() ? {sourceProductName: metadata[index].sourceName!.trim()} : {}),
                 productId: item.productId ? item.productId as Id<"products"> : undefined,
                 groupId: item.groupId ? item.groupId as Id<"promotionGroups"> : undefined,
                 promotionDescription:
@@ -93,12 +94,39 @@ export async function addDealsAction(value: DealsFormValues) {
                 ...dealDateRange(item.startsAt, item.endsAt),
             };
         });
-        const result = await fetchMutation(api.deals.createDeals, {
+        const result = await fetchMutation((api as any).deals.createDeals, {
             adminSecret: getAdminSecret(),
             deals: data
+        }) as {inserted: number; skipped: number; insertedIndices?: number[]};
+        const corrections = metadata.flatMap((entry, index) => entry.sourceName?.trim() && entry.correctedProductId && entry.correctedProductId === parsed.data.deals[index]?.productId && !parsed.data.deals[index]?.groupId
+            ? [{sourceName: entry.sourceName.trim(), productId: entry.correctedProductId as Id<"products">}] : []);
+        const insertedIndices = new Set(result.insertedIndices ?? []);
+        const feedback = metadata.flatMap((entry, index) => {
+            const deal = parsed.data.deals[index];
+            if (!deal || !entry.sourceName?.trim()) return [];
+            const events: {kind: "korekta_produktu" | "korekta_daty"; detail: string; sourceName: string; store: string}[] = [];
+            const sourceName = entry.sourceName.trim();
+            if (entry.correctedProductId && entry.correctedProductId === deal.productId && !deal.groupId) {
+                const productName = entry.correctedProductName?.trim().slice(0, 200) || "produkt z katalogu";
+                events.push({kind: "korekta_produktu", detail: `Wybrano produkt: ${productName}${insertedIndices.has(index) ? "" : " (istniejąca oferta bez zmian)"}`, sourceName, store: deal.store});
+            }
+            if (insertedIndices.has(index) && entry.originalStartsAt !== undefined && entry.originalEndsAt !== undefined &&
+                (entry.originalStartsAt !== deal.startsAt.slice(0, 10) || entry.originalEndsAt !== deal.endsAt.slice(0, 10))) {
+                const before = `${entry.originalStartsAt ?? "brak"}–${entry.originalEndsAt ?? "brak"}`;
+                events.push({kind: "korekta_daty", detail: `${before} → ${deal.startsAt.slice(0, 10)}–${deal.endsAt.slice(0, 10)}`, sourceName, store: deal.store});
+            }
+            return events;
         });
-
-        return {success: true, ...result}
+        let learned = {saved: 0, conflicts: [] as string[]};
+        let learningError = false;
+        try {
+            if (corrections.length) learned = await fetchMutation((api as any).leafletAliases.rememberConfirmed, {adminSecret: getAdminSecret(), corrections}) as typeof learned;
+        } catch { learningError = true; }
+        let feedbackError = false;
+        try {
+            if (feedback.length) await fetchMutation((api as any).leafletFeedback.recordCorrections, {adminSecret: getAdminSecret(), corrections: feedback});
+        } catch { feedbackError = true; }
+        return {success: true, ...result, learned: learned.saved, learningConflicts: learned.conflicts, learningError, feedbackError};
     } catch (error) {
         console.error("dodanie promocji:", error)
         return {
@@ -133,9 +161,18 @@ export async function listIgnoredLeafletProductsAction() {
     return fetchQuery((api as any).leafletIgnored.list, {adminSecret: getAdminSecret()}) as Promise<{sourceName: string; normalizedName: string}[]>;
 }
 
-export async function ignoreLeafletProductAction(sourceName: string) {
+export async function ignoreLeafletProductAction(sourceName: string, store?: string) {
     await requireAdminRequest();
-    return fetchMutation((api as any).leafletIgnored.ignore, {adminSecret: getAdminSecret(), sourceName}) as Promise<{sourceName: string; normalizedName: string}>;
+    const item = await fetchMutation((api as any).leafletIgnored.ignore, {adminSecret: getAdminSecret(), sourceName}) as {sourceName: string; normalizedName: string};
+    let feedbackError = false;
+    try { await fetchMutation((api as any).leafletFeedback.recordCorrections, {adminSecret: getAdminSecret(), corrections: [{kind: "ignorowanie", detail: "Użytkownik wybrał ignorowanie produktu", sourceName: item.sourceName, ...(store ? {store} : {})}]}); }
+    catch { feedbackError = true; }
+    return {...item, feedbackError};
+}
+
+export async function leafletFeedbackSummaryAction() {
+    await requireAdminRequest();
+    return fetchQuery((api as any).leafletFeedback.summary, {adminSecret: getAdminSecret()}) as Promise<{ai: {kind: string; label: string; count: number; latestDetail: string; sourceName?: string; store?: string; lastSeenAt: number}[]; user: {kind: string; label: string; count: number; latestDetail: string; sourceName?: string; store?: string; lastSeenAt: number}[]; recent: {source: "ai" | "user"; kind: string; detail: string; createdAt: number; sourceName?: string; store?: string; page?: number}[]; scanned: number; limit: number}>;
 }
 
 export async function restoreLeafletProductAction(normalizedName: string) {

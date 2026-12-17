@@ -7,6 +7,7 @@ import {stores} from "../shared/data/stableData"
 import {requireAdmin} from "./lib/requireAdmin";
 import {expandPromotionRelations} from "./lib/expandPromotionRelations";
 import {expandGroupDeals} from "./lib/expandGroupDeals";
+import {normalizeLeafletNameVariant} from "./lib/leafletProductMatch";
 
 
 export const createDeals = mutation({
@@ -20,6 +21,7 @@ export const createDeals = mutation({
             lowerBy: v.optional(v.number()),
             regularPrice: v.optional(v.number()),
             promotionDescription: v.optional(v.string()),
+            sourceProductName: v.optional(v.string()),
             startsAt: v.number(),
             endsAt: v.number(),
         }))
@@ -28,7 +30,8 @@ export const createDeals = mutation({
         requireAdmin(args.adminSecret);
         let inserted = 0;
         let skipped = 0;
-        for (const deal of args.deals) {
+        const insertedIndices: number[] = [];
+        for (const [index, deal] of args.deals.entries()) {
             if (!!deal.productId === !!deal.groupId) throw new Error("Wybierz produkt albo grupę produktów.");
             if (deal.productId && !await ctx.db.get(deal.productId)) throw new Error("Produkt promocji nie istnieje.");
             if (deal.groupId) {
@@ -40,44 +43,53 @@ export const createDeals = mutation({
             }
             const promotionDescription = deal.promotionDescription?.trim() || undefined;
             if (promotionDescription && promotionDescription.length > 280) throw new Error("Opis promocji jest za długi.");
+            const sourceProductName = deal.sourceProductName?.trim() || undefined;
+            if (sourceProductName && sourceProductName.length > 300) throw new Error("Nazwa źródłowa jest za długa.");
+            const sourceKey = sourceProductName ? normalizeLeafletNameVariant(sourceProductName) : null;
             if (deal.groupId) {
                 const groupId = deal.groupId;
                 const existing = await ctx.db.query("promotionGroupDeals")
                     .withIndex("by_store_endsAt", q => q.eq("store", deal.store).eq("endsAt", deal.endsAt)).collect();
-                if (existing.some(item => item.groupId === groupId && item.startsAt === deal.startsAt &&
-                    (item.promotionDescription?.trim() || undefined) === promotionDescription)) {
+                if (existing.some(item => item.groupId === groupId && item.store === deal.store && item.startsAt === deal.startsAt && item.endsAt === deal.endsAt &&
+                    (sourceKey && item.sourceProductName
+                        ? normalizeLeafletNameVariant(item.sourceProductName) === sourceKey
+                        : (item.promotionDescription?.trim() || undefined) === promotionDescription))) {
                     skipped++;
                     continue;
                 }
                 const groupDealId = await ctx.db.insert("promotionGroupDeals", {
-                    groupId, store: deal.store, startsAt: deal.startsAt, endsAt: deal.endsAt, promotionDescription,
+                    groupId, store: deal.store, startsAt: deal.startsAt, endsAt: deal.endsAt, promotionDescription, ...(sourceProductName ? {sourceProductName} : {}),
                 });
                 await ctx.scheduler.runAt(deal.endsAt, (internal as any).deals.deleteExpiredGroup, {groupDealId});
                 inserted++;
+                insertedIndices.push(index);
                 continue;
             }
             if (!deal.productId) throw new Error("Wybierz produkt promocji.");
             const existing = await ctx.db.query("deals")
                 .withIndex("by_store_endsAt", q => q.eq("store", deal.store).eq("endsAt", deal.endsAt))
                 .collect();
-            // Nie zakładamy, że różne oferty tego samego składnika to duplikaty.
-            if (existing.some(item => item.productId === deal.productId && item.startsAt === deal.startsAt &&
-                (item.promotionDescription?.trim() || undefined) === promotionDescription)) {
+            // Nazwy źródłowe odróżniają marki, nawet gdy należą do jednego składnika.
+            if (existing.some(item => item.store === deal.store && item.startsAt === deal.startsAt && item.endsAt === deal.endsAt &&
+                (sourceKey && item.sourceProductName
+                    ? normalizeLeafletNameVariant(item.sourceProductName) === sourceKey
+                    : item.productId === deal.productId && (item.promotionDescription?.trim() || undefined) === promotionDescription))) {
                 skipped++;
                 continue;
             }
             const dealId = await ctx.db.insert("deals", {
                 productId: deal.productId, store: deal.store,
-                startsAt: deal.startsAt, endsAt: deal.endsAt, promotionDescription,
+                startsAt: deal.startsAt, endsAt: deal.endsAt, promotionDescription, ...(sourceProductName ? {sourceProductName} : {}),
             });
             inserted++;
+            insertedIndices.push(index);
             await ctx.scheduler.runAt(
                 deal.endsAt,
                 internal.deals.deleteExpired,
                 {dealId}
             )
         }
-        return {inserted, skipped};
+        return {inserted, skipped, insertedIndices};
     }
 })
 

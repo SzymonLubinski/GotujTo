@@ -9,6 +9,7 @@ const additionalRelations = [
     ["bulion wołowy", "bulion mięsny"],
     ["bulion jagnięcy", "bulion mięsny"],
     ["musztarda dijon", "musztarda"],
+    ["filety z białej ryby", "filet rybny"],
 ] as const;
 
 export const importAdditionalRelations = internalMutation({

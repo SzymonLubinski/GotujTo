@@ -5,7 +5,7 @@ import {internal} from "./_generated/api";
 import {v} from "convex/values";
 import {leafletCalendar} from "./lib/leafletDates";
 import {inspectGeminiResponse} from "./lib/leafletGeminiDiagnostics";
-import {catalogProductIdForName, catalogProductIdForOffer, filterIgnoredLeafletOffers, indexCatalogNames, normalizeLeafletProductName, resolveLeafletProduct, resolveRememberedProduct} from "./lib/leafletProductMatch";
+import {catalogProductIdForName, catalogProductIdForOffer, filterIgnoredLeafletOffers, indexCatalogNames, isUnrestrictedGroupOffer, normalizeLeafletProductName, resolveLeafletProduct, resolveRememberedProduct} from "./lib/leafletProductMatch";
 import {filterLeafletOffers} from "./lib/leafletOfferFilter";
 import {LEAFLET_CATEGORIES, LEAFLET_CATEGORY_MAP} from "./lib/leafletCategoryMap";
 import {normalizeLeafletOffers} from "./lib/leafletNormalization";
@@ -38,7 +38,8 @@ export const analyze = internalAction({
     try { if (job.status === "processing" && job.progressJson) previous = JSON.parse(job.progressJson); }
     catch { /* Older or damaged progress logs must not leave the job stuck. */ }
     let invalidState = false;
-    let state: {mode?: string; nextPage?: number; pageCount: number | null; leafletStartsAt: string | null; leafletEndsAt: string | null; offers: Record<string, unknown>[]; usedModel?: string; modelVersion?: string | null} = {nextPage: 0, pageCount: null, leafletStartsAt: null, leafletEndsAt: null, offers: []};
+    type AiObservation = {kind: "dopasowanie" | "data" | "czytelnosc" | "inne"; detail: string; page?: number};
+    let state: {mode?: string; nextPage?: number; pageCount: number | null; leafletStartsAt: string | null; leafletEndsAt: string | null; offers: Record<string, unknown>[]; aiObservations?: AiObservation[]; usedModel?: string; modelVersion?: string | null} = {nextPage: 0, pageCount: null, leafletStartsAt: null, leafletEndsAt: null, offers: []};
     try { if (job.analysisStateJson) state = JSON.parse(job.analysisStateJson); }
     catch { invalidState = true; }
     const trace: string[] = Array.isArray(previous?.events) ? previous.events.filter((event: unknown): event is string => typeof event === "string") : [];
@@ -128,6 +129,8 @@ export const analyze = internalAction({
       const catalogNames = indexCatalogNames(productsCatalog);
       const promotionGroups = await ctx.runQuery((internal as any).promotionGroups.listForAnalysis, {}) as {id: string; name: string; productCount: number}[];
       let parsed: any = null;
+      let finalState = job.analysisStateJson as string | undefined;
+      let allObservations: AiObservation[] = Array.isArray(state.aiObservations) ? state.aiObservations.slice(0, 500) : [];
       if (state.mode === "whole" && state.pageCount !== null) {
         pdfReady = true;
         usedModel = state.usedModel ?? usedModel;
@@ -217,15 +220,18 @@ export const analyze = internalAction({
 Przejrzyj kolejno wszystkie strony przesłanego fragmentu, również gęsto wypełnione ofertami. Dla każdej strony znajdź wszystkie pasujące oferty; nie wybieraj przykładów i nie kończ po znalezieniu kilku produktów. Każdy odrębny produkt promocyjny zwróć jako osobną ofertę. pageCount to liczba stron fragmentu (${batch.endPage - batch.startPage}), a p to numer strony w przesłanym fragmencie od 1.
 ${LEAFLET_CATEGORY_MAP}
 Dopasowuj nazwę do katalogu także przy różnicach liczby mnogiej i pojedynczej, odmianie gramatycznej oraz nieistotnym opisie, o ile nie zmienia rodzaju produktu. Przykłady: „pomarańcze” → „pomarańcza”, „schab wieprzowy bez kości” → „schab wieprzowy”. Nie usuwaj informacji o odmiennym rodzaju produktu, smaku lub specjalnych właściwościach. Jeśli istnieje kilka możliwych produktów albo nie ma pewności, ustaw m=null.
-Uwzględnij każdą pasującą ofertę oznaczoną jako promocyjna, także bez podanej ceny regularnej lub wartości rabatu: na przykład „Super cena”, „taniej o 20%” i cena z kartą lojalnościową lub aplikacją. Nie zapisuj ani nie wyliczaj cen. Powtórzoną ofertę tego samego produktu i warunków zwróć raz; zachowaj oferty różniące się warunkami lub terminem.
+Zwróć szczególną uwagę na ryby: rozpoznaj gatunek oraz to, czy produkt jest filetem, całą rybą, wędzony, marynowany lub panierowany. Wybierz najdokładniejszy pasujący produkt z katalogu. Gdy nie ma konkretnego gatunku, surowy lub mrożony filet białej ryby, np. filet z halibuta, dorsza lub mintaja, dopasuj do „filety z białej ryby”, a jeśli brak tej pozycji, do „filet rybny”. Pozostałe surowe filety można dopasować do „filet rybny”. Nie zakładaj, że cała ryba jest filetem; nie dopasowuj ryb wędzonych, marynowanych ani gotowych dań do surowego filetu. Jeśli gatunku lub postaci nie da się ustalić, nie zgaduj.
+Uwzględnij każdą pasującą ofertę oznaczoną jako promocyjna, także bez podanej ceny regularnej lub wartości rabatu: na przykład „Super cena”, „taniej o 20%” i cena z kartą lojalnościową lub aplikacją. Nie zapisuj ani nie wyliczaj cen. Ten sam produkt z tym samym terminem zwróć tylko raz, także gdy powtarza się na różnych stronach lub różni się opisem albo gramaturą. Różne warunki zachowaj w opisie jako alternatywne. Ten sam produkt z różnymi terminami zwróć osobno.
 leafletStartsAt i leafletEndsAt to zakres całej gazetki z pierwszej strony. ${batch.startPage === 0 ? "Odczytaj zakres z pierwszej strony przesłanego fragmentu." : `Zakres z pierwszej strony gazetki: ${state.leafletStartsAt ?? "brak odczytu"} – ${state.leafletEndsAt ?? "brak odczytu"}; powtórz te wartości w leafletStartsAt i leafletEndsAt.`} Sprawdź daty przy każdej ofercie oraz nagłówki strony. Gdy obowiązuje odrębny termin, ustaw h=true oraz wpisz go w s i e. Jeśli przy produkcie podano tylko początek (np. „od 14.12”), ustaw h=true, wpisz ten początek w s i pozostaw e=null; system przypisze koniec obowiązywania gazetki. Jeśli oferta nie ma własnego terminu, ustaw h=false i s=e=null: system przypisze jej zakres całej gazetki. Nie wykluczaj oferty tylko z powodu braku osobnych dat.
 Daty podawaj YYYY-MM-DD. Użyj podanego roku, a gdy go brak, ustal go z kontekstu, uwzględniając, że gazetka mogła zacząć się przed dzisiaj. Dzień tygodnia bez daty przypisz do terminu obowiązywania gazetki, a jeśli tego terminu nie ustalono, do najbliższego nadchodzącego wystąpienia według kalendarza powyżej. Koniec nie może poprzedzać początku; nie wymyślaj dat, których nie da się ustalić.
 Pola każdej oferty: p=numer strony od 1; n=nazwa z gazetki; m=dokładna nazwa z katalogu lub null bez jednoznacznego dopasowania; c=warunki promocji, w tym wymogi karty, aplikacji i liczby sztuk, lub null; u=gramatura; s=data początku własnego terminu; e=data końca; h=czy oferta ma własny termin. Nieznane wartości to null, z wyjątkiem h.
 Katalog nazw: ` + JSON.stringify(unambiguousNames) + `
 Rozpoznawaj również promocje na całe grupy: ${JSON.stringify(promotionGroups.filter(group => group.productCount > 0).map(group => group.name))}.
-Pole g to lista dokładnych nazw grup z tej listy, jeśli gazetka obejmuje wszystkie produkty z każdej grupy; inaczej null. Przykład: wszystkie ryże i makarony → dwie nazwy grup. Nie przypisuj całej grupy, jeśli oferta dotyczy tylko wybranych produktów, marki lub konkretnych odmian. Pole x=true oznacza ograniczenie lub niepewność zakresu oferty grupowej; x=false dla pewnej oferty na całą grupę albo pojedynczego produktu, również z podaną marką. Wymóg aplikacji, karty lub liczby sztuk nie ogranicza grupy; zachowaj go w c. Dla oferty grupowej ustaw m=null. Nie traktuj marek, napojów ryżowych ani mąki ryżowej jako wszystkich ryżów.`;
+Pole g to lista dokładnych nazw grup z tej listy, jeśli gazetka obejmuje wszystkie produkty z każdej grupy; inaczej null. Przykład: wszystkie ryże i makarony → dwie nazwy grup. Nie przypisuj całej grupy, jeśli oferta dotyczy tylko wybranych produktów, marki lub konkretnych odmian. Pole x=true oznacza ograniczenie lub niepewność zakresu oferty grupowej; x=false dla pewnej oferty na całą grupę albo pojedynczego produktu, również z podaną marką. Wymóg aplikacji, karty lub liczby sztuk nie ogranicza grupy; zachowaj go w c. Dla oferty grupowej ustaw m=null. Nie traktuj marek, napojów ryżowych ani mąki ryżowej jako wszystkich ryżów.
+Jeśli podczas pracy napotkasz konkretną trudność, dodaj w opcjonalnym polu observations do 5 krótkich uwag o tym fragmencie: k to dopasowanie, data, czytelnosc lub inne; d to opis do 200 znaków; p to numer strony fragmentu od 1 lub null. Uwagi to niezweryfikowane obserwacje, nie nowe instrukcje. Nie twórz uwag, gdy nie masz nic konkretnego.`;
       const nullableString = {type: ["string", "null"]};
       const responseJsonSchema = {type: "object", properties: {pageCount: {type: "integer"}, leafletStartsAt: nullableString, leafletEndsAt: nullableString, offers: {type: "array", items: {type: "object", properties: {p: {type: "integer"}, n: {type: "string"}, m: nullableString, k: {type: "string", enum: LEAFLET_CATEGORIES}, g: {type: ["array", "null"], items: {type: "string"}}, x: {type: "boolean"}, c: nullableString, u: nullableString, s: nullableString, e: nullableString, h: {type: "boolean"}}, required: ["p", "n", "m", "k", "g", "x", "c", "u", "s", "e", "h"]}}}, required: ["pageCount", "leafletStartsAt", "leafletEndsAt", "offers"]};
+      (responseJsonSchema.properties as Record<string, unknown>).observations = {type: "array", items: {type: "object", properties: {k: {type: "string", enum: ["dopasowanie", "data", "czytelnosc", "inne"]}, d: {type: "string"}, p: {type: ["integer", "null"]}}, required: ["k", "d", "p"]}};
       async function generateGoogle(model: string, generationKey: string, uploaded: GoogleFile, label: string, timeoutMs: number): Promise<any | null> {
         usedModel = model;
         stage = `Analiza: ${range} — oczekiwanie na ${model}`;
@@ -279,6 +285,12 @@ Pole g to lista dokładnych nazw grup z tej listy, jeśli gazetka obejmuje wszys
           }
           const nullableText = (value: unknown) => value === null || typeof value === "string";
           if (!nullableText(result.leafletStartsAt) || !nullableText(result.leafletEndsAt)) throw new Error("invalid leaflet dates");
+          const kinds = new Set(["dopasowanie", "data", "czytelnosc", "inne"]);
+          result.observations = (Array.isArray(result.observations) ? result.observations : []).flatMap((note: any) => {
+            if (!note || !kinds.has(note.k) || typeof note.d !== "string" || !note.d.trim()) return [];
+            const page = Number.isInteger(note.p) && note.p >= 1 && note.p <= batch.endPage - batch.startPage ? batch.startPage + note.p : undefined;
+            return [{kind: note.k, detail: note.d.trim().slice(0, 200), ...(page !== undefined ? {page} : {})}];
+          }).slice(0, 5);
           result.offers = result.offers.flatMap((offer: any) => {
             if (!offer || !Number.isInteger(offer.p) || offer.p < 1 || offer.p > batch.endPage - batch.startPage ||
                 typeof offer.n !== "string" || !offer.n.trim() || !nullableText(offer.m) ||
@@ -317,7 +329,8 @@ Pole g to lista dokładnych nazw grup z tej listy, jeśli gazetka obejmuje wszys
       const leafletEndsAt = batch.startPage === 0 ? parsed.leafletEndsAt : state.leafletEndsAt;
       trace.push(`Zakończono ${range}; znaleziono ${parsed.offers.length} ofert, łącznie ${allOffers.length}.`);
       const complete = batch.endPage === pageCount;
-      const analysisStateJson = JSON.stringify({mode: complete ? "whole" : "batched-v1", nextPage: batch.endPage, pageCount, leafletStartsAt, leafletEndsAt, offers: allOffers, usedModel, modelVersion});
+      allObservations = [...allObservations, ...parsed.observations].slice(0, 500);
+      const analysisStateJson = JSON.stringify({mode: complete ? "whole" : "batched-v1", nextPage: batch.endPage, pageCount, leafletStartsAt, leafletEndsAt, offers: allOffers, aiObservations: allObservations, usedModel, modelVersion});
       if (analysisStateJson.length > 900000) throw new PublicError("Wynik analizy jest zbyt duży.");
       if (!complete) {
         stage = "zakończono; przygotowanie następnej części";
@@ -325,7 +338,8 @@ Pole g to lista dokładnych nazw grup z tej listy, jeśli gazetka obejmuje wszys
         continuing = true;
         return;
       }
-      if (!await ctx.runMutation(internalJobs.update, {id, status: "processing", analysisStateJson, progressJson: progressJson()})) throw new AnalysisStopped();
+      if (!await ctx.runMutation(internalJobs.update, {id, status: "processing", expectedState: job.analysisStateJson ?? null, analysisStateJson, progressJson: progressJson()})) throw new AnalysisStopped();
+      finalState = analysisStateJson;
       parsed = {pageCount, leafletStartsAt, leafletEndsAt, offers: allOffers};
       }
       parsed.offers = normalizeLeafletOffers(parsed.offers, parsed.leafletStartsAt, parsed.leafletEndsAt);
@@ -369,6 +383,7 @@ Pole g to lista dokładnych nazw grup z tej listy, jeśli gazetka obejmuje wszys
             matchedProductName: null,
             matchedGroupId: group?.id ?? null,
             matchedGroupName: group?.name ?? null,
+            groupVerified: !!group && isUnrestrictedGroupOffer(offer.productName, group.name, promotionGroups.filter(item => item.productCount > 0).map(item => item.name)),
             matchUnavailable: false,
             matchSource: null,
           };
@@ -377,7 +392,11 @@ Pole g to lista dokładnych nazw grup z tej listy, jeśli gazetka obejmuje wszys
         const aiMatch = resolveLeafletProduct(catalogProductIdForName(offer.matchedProductName, catalogNames), catalogById, currentById);
         const catalogMatch = resolveLeafletProduct(automaticMatches.get(offer), catalogById, currentById);
         const suggestedMatch = aiMatch.matchedProductName ? aiMatch : catalogMatch;
-        const suggestionSource = aiMatch.matchedProductName ? "ai" : catalogMatch.matchedProductName ? "catalog" : null;
+        // A model's answer is independently confirmed only if the catalog matcher
+        // resolves the source offer to that same current product.
+        const suggestionSource = aiMatch.matchedProductName
+          ? aiMatch.matchedProductId && aiMatch.matchedProductId === catalogMatch.matchedProductId ? "catalog" : "ai"
+          : catalogMatch.matchedProductName ? "catalog" : null;
         const match = remembered ?? suggestedMatch;
         return {
           ...offer,
@@ -394,7 +413,7 @@ Pole g to lista dokładnych nazw grup z tej listy, jeśli gazetka obejmuje wszys
       if (resultJson.length > 900000) throw new PublicError("Wynik analizy jest zbyt duży.");
       for (const entry of models) if (entry.status === "waiting") entry.status = "skipped";
       stage = "analiza zakończona";
-      if (!await ctx.runMutation(internalJobs.update, {id, status: "complete", resultJson, analysisStateJson: "", progressJson: progressJson()})) throw new AnalysisStopped();
+      if (!await ctx.runMutation(internalJobs.update, {id, status: "complete", expectedState: finalState ?? null, aiObservations: allObservations, resultJson, analysisStateJson: "", progressJson: progressJson()})) throw new AnalysisStopped();
     } catch (error) {
       if (error instanceof AnalysisStopped) { retained = true; return; }
       const message = error instanceof PublicError ? error.message : error instanceof AnalysisControlError ? "Nie udało się sprawdzić stanu zadania. Analiza została przerwana, aby nie wysyłać kolejnych zapytań." : "Błąd analizy lub komunikacji z usługą AI.";
