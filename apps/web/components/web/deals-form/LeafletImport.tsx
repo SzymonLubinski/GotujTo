@@ -26,11 +26,13 @@ const offerSchema = z.object({
     groupVerified: z.boolean().optional(),
     category: z.enum(["skladnik", "alkohol", "czystosc", "higiena", "napoje_wykluczone", "danie_gotowe", "slodycze_przekaski", "pieczywo", "jogurt_danio", "inne_wykluczone", "niepewne"]).optional(),
     matchUnavailable: z.boolean().optional(),
+    matchConflict: z.boolean().optional(),
     matchSource: z.enum(["remembered", "rememberedVariant", "ai", "catalog"]).nullable().optional(),
     aiMatchedProductId: z.string().nullable().optional(),
     aiMatchedProductName: z.string().nullable().optional(),
     aiMatchUnavailable: z.boolean().optional(),
     aiMatchSource: z.enum(["ai", "catalog"]).nullable().optional(),
+    aiMatchConflict: z.boolean().optional(),
     promotionDescription: z.string().nullable(),
     startsAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
     endsAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
@@ -558,7 +560,7 @@ export default function LeafletImport({onImport}: {onImport: (result: LeafletRes
                         {offer.groupRestricted && <p className="text-sm text-orange-500">Oferta może dotyczyć tylko wybranych produktów lub marek. Sprawdź gazetkę i wybierz właściwy produkt.</p>}
                         {offer.category === "niepewne" && <p className="text-sm text-orange-500">Nie udało się jednoznacznie ustalić kategorii produktu. Sprawdź ofertę przed uwzględnieniem.</p>}
                         <label className="block text-xs font-medium text-muted-foreground">Popraw nazwę produktu z gazetki
-                            <input className="mt-1 w-full rounded-lg border bg-background p-2.5 text-sm text-foreground" value={offer.productName} onChange={e => editOffer(index, {productName: e.target.value, matchedProductId: null, matchedProductName: null, matchedGroupId: null, matchedGroupName: null, groupName: undefined, groupRestricted: false, groupVerified: false, matchUnavailable: false, matchSource: null, aiMatchedProductId: null, aiMatchedProductName: null, aiMatchUnavailable: false, aiMatchSource: null})} />
+                            <input className="mt-1 w-full rounded-lg border bg-background p-2.5 text-sm text-foreground" value={offer.productName} onChange={e => editOffer(index, {productName: e.target.value, matchedProductId: null, matchedProductName: null, matchedGroupId: null, matchedGroupName: null, groupName: undefined, groupRestricted: false, groupVerified: false, matchUnavailable: false, matchConflict: undefined, matchSource: null, aiMatchedProductId: null, aiMatchedProductName: null, aiMatchUnavailable: false, aiMatchSource: null, aiMatchConflict: undefined})} />
                         </label>
                         <div className="grid grid-cols-2 gap-3">
                             <label className="text-xs font-medium text-muted-foreground">Od

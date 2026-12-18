@@ -236,6 +236,48 @@ test("oznacza propozycję AI jako sprawdzoną tylko przy zgodności z dopasowani
   const offers = JSON.parse(ctx.getJob().resultJson).offers;
   assert.equal(offers[0].matchSource, "catalog");
   assert.equal(offers[1].matchSource, "ai");
+  assert.equal(offers[1].matchConflict, true);
+});
+
+test("dopuszcza propozycję AI, gdy brak niezależnego dopasowania, ale nie ma konfliktu", async () => {
+  const catalog = [{_id: "margarine", name: "margaryna"}];
+  const fallback = mockFetch({}, []);
+  const handler = loadAction(async (url, options) => {
+    if (!url.includes(":generateContent")) return fallback(url, options);
+    const offers = [{page: 1, productName: "Margaryna Palma", matchedProductName: "margaryna", startsAt: "2026-12-10", endsAt: "2026-12-16", hasOwnDate: true}];
+    return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text: JSON.stringify(compactResult(1, offers))}]}}]});
+  }, false, undefined, undefined, 1, undefined, catalog);
+  const ctx = makeContext();
+  const originalQuery = ctx.runQuery;
+  ctx.runQuery = async (name, args) => name === "products"
+    ? catalog.filter(product => args.ids.includes(product._id)).map(product => ({id: product._id, name: product.name}))
+    : originalQuery(name, args);
+  await runJob(handler, ctx);
+  const [offer] = JSON.parse(ctx.getJob().resultJson).offers;
+  assert.equal(offer.matchSource, "ai");
+  assert.equal(offer.matchConflict, false);
+  assert.equal(offer.matchedProductId, "margarine");
+});
+
+test("potwierdza propozycję AI dla filetu z piersi kurczaka", async () => {
+  const catalog = [{_id: "breast", name: "pierś z kurczaka"}];
+  const fallback = mockFetch({}, []);
+  const handler = loadAction(async (url, options) => {
+    if (!url.includes(":generateContent")) return fallback(url, options);
+    const offers = [{page: 1, productName: "Filet z piersi kurczaka", matchedProductName: "pierś z kurczaka", startsAt: "2026-12-10", endsAt: "2026-12-16", hasOwnDate: true}];
+    return Response.json({candidates: [{finishReason: "STOP", content: {parts: [{text: JSON.stringify(compactResult(1, offers))}]}}]});
+  }, false, undefined, undefined, 1, undefined, catalog);
+  const ctx = makeContext();
+  const originalQuery = ctx.runQuery;
+  ctx.runQuery = async (name, args) => name === "products"
+    ? catalog.filter(product => args.ids.includes(product._id)).map(product => ({id: product._id, name: product.name}))
+    : originalQuery(name, args);
+  await runJob(handler, ctx);
+  const [offer] = JSON.parse(ctx.getJob().resultJson).offers;
+  assert.equal(offer.matchedProductId, "breast");
+  assert.equal(offer.matchSource, "catalog");
+  assert.equal(offer.startsAt, "2026-12-10");
+  assert.equal(offer.endsAt, "2026-12-16");
 });
 
 test("oferta na dwie całe grupy jest rozdzielana, a oferta ograniczona do marki wymaga uwagi", async () => {

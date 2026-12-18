@@ -392,6 +392,7 @@ Jeśli podczas pracy napotkasz konkretną trudność, dodaj w opcjonalnym polu o
         const aiMatch = resolveLeafletProduct(catalogProductIdForName(offer.matchedProductName, catalogNames), catalogById, currentById);
         const catalogMatch = resolveLeafletProduct(automaticMatches.get(offer), catalogById, currentById);
         const suggestedMatch = aiMatch.matchedProductName ? aiMatch : catalogMatch;
+        const aiMatchConflict = !!(aiMatch.matchedProductId && catalogMatch.matchedProductId && aiMatch.matchedProductId !== catalogMatch.matchedProductId);
         // A model's answer is independently confirmed only if the catalog matcher
         // resolves the source offer to that same current product.
         const suggestionSource = aiMatch.matchedProductName
@@ -405,7 +406,9 @@ Jeśli podczas pracy napotkasz konkretną trudność, dodaj w opcjonalnym polu o
           aiMatchedProductName: suggestedMatch.matchedProductName,
           aiMatchUnavailable: suggestedMatch.matchUnavailable,
           aiMatchSource: suggestionSource,
+          aiMatchConflict,
           ...match,
+          matchConflict: remembered ? false : aiMatchConflict,
           matchSource: remembered ? (rememberedByName.get(normalizeLeafletProductName(offer.productName as string))?.matchType === "variant" ? "rememberedVariant" : "remembered") : suggestionSource,
         };
       });

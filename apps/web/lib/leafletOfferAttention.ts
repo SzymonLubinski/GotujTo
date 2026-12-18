@@ -4,6 +4,7 @@ type OfferForAttention = {
     groupRestricted?: boolean
     category?: string
     matchUnavailable?: boolean
+    matchConflict?: boolean
     matchSource?: string | null
     groupVerified?: boolean
     startsAt?: string | null
@@ -25,7 +26,7 @@ export function getLeafletOfferAttention(offer: OfferForAttention): string[] {
     else if (offer.matchedGroupId?.trim()) {
         if (!offer.groupVerified) issues.push("Sprawdź zakres promocji grupowej")
     }
-    else if (!["remembered", "rememberedVariant", "catalog"].includes(offer.matchSource ?? "")) issues.push("Sprawdź propozycję dopasowania AI")
+    else if (offer.matchSource === "ai" ? offer.matchConflict !== false : !["remembered", "rememberedVariant", "catalog"].includes(offer.matchSource ?? "")) issues.push("Sprawdź propozycję dopasowania AI")
     if (!isValidDate(offer.startsAt)) issues.push("Brak lub nieprawidłowa data rozpoczęcia")
     if (!isValidDate(offer.endsAt)) issues.push("Brak lub nieprawidłowa data zakończenia")
     if (isValidDate(offer.startsAt) && isValidDate(offer.endsAt) && offer.endsAt < offer.startsAt) {

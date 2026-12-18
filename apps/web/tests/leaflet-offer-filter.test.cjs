@@ -73,6 +73,16 @@ test("scala ten sam produkt i daty między stronami, zachowując różne warunki
   assert.equal(offers[0].page, 1);
 });
 
+test("scala dwie oferty Palma o tej samej nazwie i datach", () => {
+  const date = {startsAt: "2026-12-10", endsAt: "2026-12-16"};
+  const result = filterLeafletOffers([
+    {...date, productName: "Palma", promotionDescription: "z kartą", page: 1},
+    {...date, productName: "Palma", promotionDescription: "Super cena", page: 25},
+  ]);
+  assert.equal(result.offers.length, 1);
+  assert.equal(result.counts.duplicates, 1);
+});
+
 test("nie łączy różnych warunków bez znanego zakresu dat ani różnych grup", () => {
   const date = {startsAt: "2026-12-10", endsAt: "2026-12-16"};
   const {offers, counts} = filterLeafletOffers([

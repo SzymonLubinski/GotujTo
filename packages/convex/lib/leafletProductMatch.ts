@@ -69,6 +69,10 @@ export function catalogProductIdForOffer(name: unknown, index: ReadonlyMap<strin
   if (typeof name !== "string") return null;
   const original = normalizeLeafletNameVariant(name);
   if (index.has(original)) return index.get(original) ?? null;
+  // This is the same cut, provided the offer contains no added processing or other qualifiers.
+  if (/^filet(?:y|ów)? z piersi (?:z )?kurczaka$/u.test(original)) {
+    return index.get("pierś z kurczaka") ?? null;
+  }
   const withoutBone = original.replace(/\s+bez\s+kości$/u, "").trim();
   const directlyMatched = index.get(withoutBone);
   if (directlyMatched) return directlyMatched;
@@ -148,10 +152,12 @@ export function refreshLeafletOfferMatches<T extends {
   matchedProductId?: string | null;
   matchedProductName?: string | null;
   matchUnavailable?: boolean;
+  matchConflict?: boolean;
   aiMatchedProductId?: string | null;
   aiMatchedProductName?: string | null;
   aiMatchUnavailable?: boolean;
   aiMatchSource?: "ai" | "catalog" | null;
+  aiMatchConflict?: boolean;
   groupName?: string;
   groupRestricted?: boolean;
 }>(offers: T[], rules: {normalizedName: string; productId: string; productName: string | null}[]): T[] {
@@ -164,17 +170,18 @@ export function refreshLeafletOfferMatches<T extends {
     const name = saved ? namesById.get(saved.productId) : null;
     if (saved && name) return {
       ...offer, matchedProductId: saved.productId, matchedProductName: name,
-      matchUnavailable: false, matchSource: saved.matchType === "variant" ? "rememberedVariant" : "remembered",
+      matchUnavailable: false, matchConflict: false, matchSource: saved.matchType === "variant" ? "rememberedVariant" : "remembered",
     } as T;
     if (offer.aiMatchedProductName !== undefined) return {
       ...offer, matchedProductId: offer.aiMatchedProductId ?? null,
       matchedProductName: offer.aiMatchedProductName ?? null,
       matchUnavailable: offer.aiMatchUnavailable ?? false,
+      matchConflict: offer.aiMatchConflict,
       matchSource: offer.aiMatchedProductName ? offer.aiMatchSource ?? "ai" : null,
     } as T;
     if (offer.matchSource === "remembered" || offer.matchSource === "rememberedVariant") return {
       ...offer, matchedProductId: null, matchedProductName: null,
-      matchUnavailable: false, matchSource: null,
+      matchUnavailable: false, matchConflict: undefined, matchSource: null,
     } as T;
     return offer;
   });

@@ -62,6 +62,26 @@ test("dopasowuje ryby do najdokładniejszej bezpiecznej pozycji z katalogu", () 
   assert.equal(exported.catalogProductIdForOffer("Filet z halibuta", genericOnly), "fillet");
 });
 
+test("potwierdza filet z piersi kurczaka bez zgadywania wersji przetworzonych", () => {
+  const index = exported.indexCatalogNames([{_id: "breast", name: "pierś z kurczaka"}]);
+  assert.equal(exported.catalogProductIdForOffer("Filet z piersi kurczaka", index), "breast");
+  assert.equal(exported.catalogProductIdForOffer("Filety z piersi z kurczaka", index), "breast");
+  assert.equal(exported.catalogProductIdForOffer("Filet z piersi kurczaka w marynacie", index), null);
+  assert.equal(exported.catalogProductIdForOffer("Filet z piersi indyka", index), null);
+  const duplicate = exported.indexCatalogNames([{_id: "a", name: "pierś z kurczaka"}, {_id: "b", name: "pierś z kurczaka"}]);
+  assert.equal(exported.catalogProductIdForOffer("Filet z piersi kurczaka", duplicate), null);
+});
+
+test("zapamiętane dopasowanie i jego usunięcie zachowują informację o konflikcie AI", () => {
+  const offer = {productName: "Oferta", matchedProductId: "ai", matchedProductName: "Produkt AI", matchSource: "ai", matchConflict: true, aiMatchedProductId: "ai", aiMatchedProductName: "Produkt AI", aiMatchSource: "ai", aiMatchConflict: true};
+  const [remembered] = exported.refreshLeafletOfferMatches([offer], [{normalizedName: "oferta", productId: "saved", productName: "Produkt zapisany"}]);
+  assert.equal(remembered.matchSource, "remembered");
+  assert.equal(remembered.matchConflict, false);
+  const [restored] = exported.refreshLeafletOfferMatches([remembered], []);
+  assert.equal(restored.matchSource, "ai");
+  assert.equal(restored.matchConflict, true);
+});
+
 test("potwierdza tylko jawnie pełne grupy bez dodatkowych ograniczeń", () => {
   const groups = ["ryże", "makarony", "kasze"];
   assert.equal(exported.isUnrestrictedGroupOffer("Wszystkie ryże i makarony", "ryże", groups), true);

@@ -15,13 +15,18 @@ const {getLeafletOfferAttention, hasAvailableLeafletMatch, reconcileLeafletSelec
 const {fetchLeafletJob} = load("leafletJobPolling.ts");
 const valid = {matchedProductId: "id", matchSource: "catalog", startsAt: "2026-12-10", endsAt: "2026-12-16"};
 
-test("niesprawdzona propozycja AI oraz nieprawidłowe daty nie są wybierane automatycznie", () => {
-  const ai = {...valid, matchSource: "ai"};
-  assert.equal(hasAvailableLeafletMatch(ai), false);
-  assert.match(getLeafletOfferAttention(ai).join(" "), /AI/);
+test("AI bez konfliktu jest wybierane, a sprzeczności i nieprawidłowe daty wymagają uwagi", () => {
+  const ai = {...valid, matchSource: "ai", matchConflict: false};
+  assert.equal(hasAvailableLeafletMatch(ai), true);
+  const conflict = {...ai, matchConflict: true};
+  assert.equal(hasAvailableLeafletMatch(conflict), false);
+  assert.match(getLeafletOfferAttention(conflict).join(" "), /AI/);
+  assert.equal(hasAvailableLeafletMatch({...valid, matchSource: "ai"}), false);
   assert.equal(hasAvailableLeafletMatch({...valid, matchSource: "remembered"}), true);
-  assert.equal(hasAvailableLeafletMatch({...valid, startsAt: null}), false);
-  assert.equal(hasAvailableLeafletMatch({...valid, endsAt: "2026-12-09"}), false);
+  assert.equal(hasAvailableLeafletMatch({...ai, startsAt: null}), false);
+  assert.equal(hasAvailableLeafletMatch({...ai, endsAt: "2026-12-09"}), false);
+  assert.equal(hasAvailableLeafletMatch({...ai, category: "niepewne"}), false);
+  assert.equal(hasAvailableLeafletMatch({...ai, matchUnavailable: true}), false);
 });
 
 test("niepewna kategoria wymaga uwagi i nie jest wybierana automatycznie", () => {
